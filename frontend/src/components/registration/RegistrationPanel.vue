@@ -2,7 +2,7 @@
 import { computed, ref, onActivated, onDeactivated, onBeforeUnmount, onMounted } from 'vue';
 import { Camera, CheckCircle2, ClipboardList, PenLine, RefreshCw, Users } from 'lucide-vue-next';
 import BaseDialog from '../layout/BaseDialog.vue';
-import SignaturePad from './SignaturePad.vue';
+import SignatureDialog from './SignatureDialog.vue';
 import ClassroomCamera from './ClassroomCamera.vue';
 import RegistrationSheet from './RegistrationSheet.vue';
 
@@ -231,6 +231,17 @@ defineExpose({ isEditing: () => !!mode.value || saving.value });
     </template>
     <p v-if="error && !mode" role="alert" class="notice">{{ error }}</p>
     <RegistrationSheet v-if="mode === 'sheet'" :api="api" :detail="detail" @close="close" />
+    <SignatureDialog
+      v-else-if="mode === 'teacher'"
+      :title="labels.teacher"
+      :busy="saving"
+      :error="error"
+      submit-label="確認教師簽名"
+      @close="close"
+      @confirm="(ink) => send('teacher', { ink })"
+    >
+      {{ lesson.subject }} · {{ lesson.teacher }} · {{ lesson.date }} {{ lesson.start }}
+    </SignatureDialog>
     <BaseDialog
       v-else-if="mode"
       class="registration-modal"
@@ -241,17 +252,7 @@ defineExpose({ isEditing: () => !!mode.value || saving.value });
       @submit="['revoke', 'void', 'fault'].includes(mode) && submitReason()"
     >
       <p class="muted">{{ lesson.subject }} · {{ lesson.teacher }} · {{ lesson.date }} {{ lesson.start }}</p>
-      <SignaturePad
-        v-if="mode === 'teacher'"
-        :busy="saving"
-        submit-label="確認教師簽名"
-        @confirm="(ink) => send('teacher', { ink })"
-      />
-      <ClassroomCamera
-        v-else-if="mode === 'photo'"
-        :busy="saving"
-        @confirm="(jpeg) => send('photo', { jpeg })"
-      />
+      <ClassroomCamera v-if="mode === 'photo'" :busy="saving" @confirm="(jpeg) => send('photo', { jpeg })" />
       <template v-else>
         <label v-if="mode === 'revoke'"
           >選擇誤簽學生
