@@ -1,0 +1,19 @@
+{
+  "name": "edu-weeks",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1 --port 5179"
+  },
+  "dependencies": {
+    "echarts": "6.1.0",
+    "lucide-vue-next": "0.562.0",
+    "vue": "3.5.27"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.3",
+    "vite": "7.3.1"
+  }
+}

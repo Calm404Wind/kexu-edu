@@ -1,0 +1,20 @@
+name: edu-timetable-local
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: edu
+      POSTGRES_DB: timetable
+      POSTGRES_PASSWORD: ${PG_PASS:?Run start.ps1}
+      TZ: Asia/Shanghai
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --auth-host=scram-sha-256"
+    ports: ["127.0.0.1:55463:5432"]
+    volumes: ["schooldata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edu -h 127.0.0.1 -d timetable"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  schooldata:
+
