@@ -49,7 +49,7 @@ def test_interface_and_scope(monkeypatch):
 def test_setup(monkeypatch):
     state = {"setup":True, "lan":False, "school":True}
     def fake(path):
-        return {"app":"edu-local","status":"ok"} if path=="/api/health" else state
+        return {"app":"edu-local","status":"ok","registration":1} if path=="/api/health" else state
     monkeypatch.setattr(lan,"local_json",fake)
     for invalid in (True,None,0,"false"):
         state["setup"]=invalid

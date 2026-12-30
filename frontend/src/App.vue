@@ -28,6 +28,10 @@ const modules = {
   admin: defineAsyncComponent(() => import('./views/system/AdminView.vue')),
 };
 const ScheduleDialogs = defineAsyncComponent(() => import('./views/schedule/ScheduleDialogs.vue'));
+const StudentSign = defineAsyncComponent(() => import('./components/registration/StudentSign.vue'));
+const signing = ref(false);
+const activity = typeof BroadcastChannel === 'function' ? new BroadcastChannel('edu-session-mode') : null;
+if (activity) activity.onmessage = () => window.location.reload();
 const official = ref(false);
 const user = ref(null),
   setup = ref(false),
@@ -97,7 +101,7 @@ const viewProps = computed(() => {
     case 'week':
       return { ...board, tab: r.tab, current: filters[r.tab], list: r.list };
     case 'data':
-      return { db: db.value, week: loadedWeek.value, which: r.tab, busy: busy.value };
+      return { api, toast, db: db.value, week: loadedWeek.value, which: r.tab, busy: busy.value };
     case 'rest':
       return { db: db.value, week: loadedWeek.value, requestedWeek: r.week, busy: board.busy };
     case 'source':
@@ -140,7 +144,7 @@ const viewEvents = computed(() => {
     case 'registry':
       return { refresh: load, focus, tab: setTab };
     case 'attendance':
-      return { refresh: load, tab: setTab, week: jump, lesson: attend };
+      return { refresh: load, tab: setTab, week: jump, lesson: attend, signing: startSigning };
     case 'finance':
     case 'grades':
       return { tab: setTab };
@@ -171,7 +175,13 @@ async function request(path, method, data) {
     body: data ? JSON.stringify(data) : undefined,
   });
   const value = await r.json().catch(() => ({ message: '伺服器回應異常，請重新整理。' }));
-  if (r.status === 401 && user.value && path !== 'auth/login') window.location.reload();
+  if (
+    r.status === 401 &&
+    (user.value || signing.value) &&
+    !['auth/login', 'registration/unlock'].includes(path)
+  )
+    window.location.reload();
+  if (r.status === 403 && value.signing && !signing.value) window.location.reload();
   if (!r.ok)
     throw Object.assign(new Error(value.message || '資料格式有誤，請重新核對。'), {
       conflicts: value.conflicts || [],
@@ -213,6 +223,7 @@ async function check() {
     official.value = info.school === true;
     setup.value = info.setup;
     lan.value = info.lan;
+    signing.value = !!info.signing;
     if (info.user) enter(info.user);
   } catch {
     unavailable.value = true;
@@ -266,6 +277,7 @@ function update(patch, { external = false, refresh = false } = {}) {
 }
 function onHash() {
   if (
+    signing.value ||
     !user.value ||
     user.value.must_change ||
     changing.value ||
@@ -300,6 +312,18 @@ function focus(tab, resource) {
 function attend(lesson) {
   update({ page: 'attendance', week: week.value, tab: 'roll', lesson });
 }
+function startSigning() {
+  signing.value = true;
+  activity?.postMessage('locked');
+  window.scrollTo(0, 0);
+}
+function finishSigning() {
+  activity?.postMessage('unlocked');
+  if (!user.value) return window.location.reload();
+  writeHash(route.value, true);
+  signing.value = false;
+  window.scrollTo(0, 0);
+}
 function show(kind, data) {
   if (kind === 'detail' && data?.isRest) {
     if (!canPlan.value) return toast(data.reason || '教師禁排');
@@ -313,9 +337,10 @@ function saved(values, msg) {
   toast(msg);
 }
 async function logout() {
-  if (!canLeave()) return;
+  if (!signing.value && !canLeave()) return;
   try {
     await api('auth/logout', 'POST', {});
+    activity?.postMessage('logout');
     window.location.replace('#');
     window.location.reload();
   } catch {
@@ -333,6 +358,7 @@ onMounted(() => {
   window.addEventListener('hashchange', onHash);
 });
 onUnmounted(() => {
+  activity?.close();
   clearTimeout(timer);
   window.removeEventListener('hashchange', onHash);
 });
@@ -343,7 +369,7 @@ onUnmounted(() => {
     伺服器尚未就緒。<button class="btn" @click="check">重新連線</button>
   </div>
   <Access
-    v-else-if="!user || user.must_change || changing"
+    v-else-if="!signing && (!user || user.must_change || changing)"
     :api="api"
     :user="user"
     :setup="setup"
@@ -357,32 +383,36 @@ onUnmounted(() => {
     @logout="logout"
   />
   <template v-else>
-    <AppShell
-      :user="user"
-      :navigation="nav"
-      :page="page"
-      :tasks="tasks"
-      :ready="ready"
-      :official="official"
-      :error="topError"
-      :message="message"
-      :busy="busy || inFlight > 0"
-      @go="go"
-      @refresh="load"
-      @password="changePass"
-      @logout="logout"
-    >
-      <component
-        v-if="ready"
-        :is="modules[viewKey]"
-        :key="viewKey"
-        ref="child"
-        v-bind="viewProps"
-        v-on="viewEvents"
-      />
-    </AppShell>
+    <StudentSign v-if="signing" :api="api" @unlock="finishSigning" @logout="logout" />
+    <KeepAlive>
+      <AppShell
+        v-if="!signing"
+        :user="user"
+        :navigation="nav"
+        :page="page"
+        :tasks="tasks"
+        :ready="ready"
+        :official="official"
+        :error="topError"
+        :message="message"
+        :busy="busy || inFlight > 0"
+        @go="go"
+        @refresh="load"
+        @password="changePass"
+        @logout="logout"
+      >
+        <component
+          v-if="ready"
+          :is="modules[viewKey]"
+          :key="viewKey"
+          ref="child"
+          v-bind="viewProps"
+          v-on="viewEvents"
+        />
+      </AppShell>
+    </KeepAlive>
     <ScheduleDialogs
-      v-if="dialog"
+      v-if="dialog && !signing"
       ref="dialogRef"
       :request="dialog"
       :db="db"
@@ -396,7 +426,7 @@ onUnmounted(() => {
       @attend="attend"
       @close="dialog = null"
     />
-    <datalist v-for="(v, k) in types" :id="k + 's'">
+    <datalist v-for="(v, k) in signing ? {} : types" :id="k + 's'">
       <option v-for="n in db.resources[k]" :value="n"></option>
     </datalist>
   </template>

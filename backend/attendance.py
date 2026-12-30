@@ -5,6 +5,7 @@ from datetime import datetime
 from fastapi import APIRouter
 
 import engine as E
+import registration
 from core import actor, audit, db, lock_write, require
 
 router = APIRouter(prefix="/api/attendance")
@@ -14,6 +15,7 @@ STAFF = ("academic", "mentor")
 
 
 def init(c):
+    registration.init(c)
     c.execute("""
         CREATE TABLE IF NOT EXISTS teaching_record (
             lesson_id bigint PRIMARY KEY REFERENCES lesson,
@@ -27,6 +29,9 @@ def init(c):
             CHECK (minutes * 60 = EXTRACT(EPOCH FROM actual_end-actual_start)),
             CHECK ((status='approved')=(approved_at IS NOT NULL))
         );
+        -- Grandfather only records that already existed before this upgrade.
+        ALTER TABLE teaching_record ADD COLUMN IF NOT EXISTS legacy_roll boolean NOT NULL DEFAULT true;
+        ALTER TABLE teaching_record ALTER COLUMN legacy_roll SET DEFAULT false;
         CREATE TABLE IF NOT EXISTS attendance (
             lesson_id bigint NOT NULL REFERENCES teaching_record, student text NOT NULL,
             status text NOT NULL CHECK (status IN ('present','late','absent','leave','pending','early')),
@@ -60,6 +65,8 @@ def init(c):
 def guard_lesson(c, lid):
     if c.execute("SELECT 1 FROM teaching_record WHERE lesson_id=%s", (lid,)).fetchone():
         raise E.ScheduleError("課次已有點名或實授記錄，不能改期、取消或調動名單。", 409)
+    if c.execute("SELECT 1 FROM lesson_registration WHERE lesson_id=%s AND voided_at IS NULL", (lid,)).fetchone():
+        raise E.ScheduleError("課次已開始手寫登記。如簽錯課次，請先由任課教師作廢登記。", 409)
 
 
 def _user(*roles):
@@ -258,6 +265,7 @@ def save_roll(lid: int, data: dict):
             if submitting and name in excused and mark != "leave" and not note:
                 raise E.ScheduleError("有已批假單但出勤不同，請在該生備註註明原因。")
             checked[name] = (mark, note)
+        registration.validate_roll(c, lid, data, checked, submitting)
         begin, end = E._times({**data, "date": l["date"]})
         total = int((end-begin).total_seconds()//60)
         progress = E._text(data.get("progress"), "教學進度", 2000, required=submitting)
@@ -296,6 +304,11 @@ def review(lid: int, data: dict):
         ok = action == "approve"
         note = E._text(data.get("note"), "覆核意見", 500, required=not ok)
         if ok:
+            if not note and c.execute("""
+                    SELECT 1 FROM lesson_registration WHERE lesson_id=%s
+                    AND voided_at IS NULL AND photo_exception<>''
+            """, (lid,)).fetchone():
+                raise E.ScheduleError("本節有拍照異常，請核實原因並填寫覆核意見。")
             excused = _leaves(c, lesson)
             for row in c.execute("""
                     SELECT a.student,a.status,a.note,f.result FROM attendance a

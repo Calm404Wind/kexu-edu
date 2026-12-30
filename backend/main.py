@@ -10,7 +10,7 @@ import psycopg
 import asyncio, ipaddress, logging
 from starlette.concurrency import run_in_threadpool
 from contextlib import suppress
-import core, auth, registry, attendance, grades, finance, backup
+import core, auth, registry, attendance, grades, finance, backup, classroom, registration
 from core import HOME, db, audit, lock_write, require, actor
 from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Request, Body
@@ -42,7 +42,7 @@ def init():
           created timestamptz NOT NULL DEFAULT clock_timestamp());
         """)
 
-        for module in (auth,registry,attendance,grades,finance):
+        for module in (auth,registry,attendance,grades,finance,classroom):
             module.init(c)
 
 def register(c,kind,name):
@@ -134,7 +134,7 @@ else:
     allowed_hosts=['127.0.0.1','localhost']
     origins={'http://'+host+':'+port for host in allowed_hosts for port in ('8790','5179',os.getenv('EDU_PORT','8790'))}
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
-for module in (auth,registry,attendance,grades,finance,backup):
+for module in (auth,registry,attendance,grades,finance,backup,classroom,registration):
     app.include_router(module.router)
 
 @app.middleware("http")
@@ -153,6 +153,8 @@ async def local(req:Request,call_next):
             user=await run_in_threadpool(auth.identify,req)
         except psycopg.OperationalError:
             return JSONResponse({'message':'資料庫暫時未連線。'},503)
+        if user and user.get("signing_id") and (req.method,path) not in registration.SIGNING_ROUTES:
+            return JSONResponse({"message":"此裝置正在學生簽寫模式，請先由老師解鎖。","signing":True},403)
         if path!='/api/auth/me':
             if not user:
                 return JSONResponse({"message":"登入已逾時，請重新登入。"},401)
@@ -178,7 +180,7 @@ def offline(req,e):
 def health():
     with db() as c:
         c.execute('SELECT 1 FROM resource LIMIT 1')
-    return {'app':'edu-local','status':'ok','school':os.getenv('EDU_DB')=='edu_school'}
+    return {'app':'edu-local','status':'ok','school':os.getenv('EDU_DB')=='edu_school','registration':1}
 
 @app.get('/api/board')
 def board(monday:str=BASE):

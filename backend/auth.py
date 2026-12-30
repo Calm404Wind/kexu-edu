@@ -26,6 +26,7 @@ def init(c):
     CREATE TABLE IF NOT EXISTS staff_session(
       token text PRIMARY KEY, uid bigint REFERENCES staff_account ON DELETE CASCADE,
       until_at timestamptz NOT NULL);
+    ALTER TABLE staff_session ADD COLUMN IF NOT EXISTS signing_id bigint;
     CREATE TABLE IF NOT EXISTS login_failure(
       username text NOT NULL, ip text NOT NULL, at_time timestamptz DEFAULT now());
     CREATE INDEX IF NOT EXISTS recent_failed ON login_failure(at_time);
@@ -50,13 +51,13 @@ def identify(req):
     if not req.cookies.get(cookie):
         return
     with core.db() as c:
-        return c.execute(f"""SELECT {columns} FROM staff_session s JOIN staff_account u ON s.uid=u.id
+        return c.execute(f"""SELECT {columns},s.signing_id FROM staff_session s JOIN staff_account u ON s.uid=u.id
                         WHERE s.token=%s AND u.active AND s.until_at > now()""",(key(req),)).fetchone()
 
 def login_session(c,res,uid):
     token=secrets.token_urlsafe(40)
     c.execute('DELETE FROM staff_session WHERE until_at<=now()')
-    c.execute("INSERT INTO staff_session VALUES(%s,%s,now()+interval '8 hours')",
+    c.execute("INSERT INTO staff_session(token,uid,until_at) VALUES(%s,%s,now()+interval '8 hours')",
               (hashlib.sha256(token.encode()).hexdigest(),uid))
     res.set_cookie(cookie,token,httponly=True,secure=lan,samesite='strict',max_age=28800,path='/')
     return c.execute(f"SELECT {columns} FROM staff_account u WHERE id=%s",(uid,)).fetchone()
@@ -64,6 +65,8 @@ def login_session(c,res,uid):
 @router.get('/me')
 def me():
     user=core.current_user.get()
+    if user and user.get("signing_id"):
+        return dict(user=None,setup=False,lan=lan,school=os.getenv("EDU_DB")=="edu_school",signing=True)
     with core.db() as c:
         setup=not lan and not c.execute('SELECT 1 FROM staff_account LIMIT 1').fetchone()
         return dict(user=user,setup=setup,lan=lan,school=c.info.dbname=='edu_school')
