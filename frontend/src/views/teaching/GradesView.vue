@@ -1,7 +1,12 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { downloadXlsx } from './utils/export.js';
-import { gradePreview } from './utils/gradePreview.js';
+import { downloadXlsx } from '../../utils/export.js';
+import { gradePreview } from '../../utils/gradePreview.js';
+import PageTemplate from '../../components/layout/PageTemplate.vue';
+import PageTabs from '../../components/layout/PageTabs.vue';
+import DataToolbar from '../../components/layout/DataToolbar.vue';
+import DataTableCard from '../../components/layout/DataTableCard.vue';
+import EmptyState from '../../components/layout/EmptyState.vue';
 import {
   ArrowLeft,
   ArrowRight,
@@ -35,6 +40,10 @@ const props = defineProps({
 });
 const emit = defineEmits(['tab']);
 const mode = computed(() => (props.routeTab === 'history' ? 'history' : 'entry'));
+const tabs = [
+  { key: 'entry', label: '成績表', icon: BookOpenCheck },
+  { key: 'history', label: '歷次學情', icon: ChartIcon },
+];
 const academic = computed(() => ['admin', 'academic'].includes(props.user.role));
 const director = computed(() => ['admin', 'director'].includes(props.user.role));
 const groups = computed(() => Object.keys(props.db.rosters || {}).filter((g) => props.db.rosters[g].length));
@@ -69,6 +78,16 @@ const fieldLock = computed(
 const reasonAction = ref(''),
   reason = ref('');
 const firstError = ref(null);
+const formDirty = ref(false);
+const pending = computed(
+  () => dirty.value || formDirty.value || !!paste.value.trim() || !!reason.value.trim(),
+);
+const description = computed(() => {
+  if (form.value) return '設定考試分項、教師及折算方式，建立時固定當前的班級名單。';
+  if (mode.value === 'history') return '按學生及分項查看本班歷次考試，每場只顯示最新的已發布版本。';
+  if (props.user.role === 'teacher') return '只顯示指派給您的分項。點選學生可查看歷次學情。';
+  return '點選學生查看歷次學情。正式成績以審核發布的版本為準。';
+});
 
 async function perform(fn) {
   if (busy.value) return;
@@ -85,7 +104,14 @@ async function perform(fn) {
   }
 }
 function changedView() {
-  return !dirty.value || window.confirm('成績尚未儲存，確定放棄這些變更？');
+  if (busy.value && pending.value) return false;
+  return !pending.value || window.confirm('成績尚未儲存，確定放棄這些變更？');
+}
+function leaveForm() {
+  if (!changedView()) return;
+  form.value = null;
+  formDirty.value = false;
+  error.value = '';
 }
 let savedRows = [];
 function editableRows() {
@@ -94,7 +120,7 @@ function editableRows() {
 function reset(detail) {
   savedRows = detail?.rows ?? [];
   exam.value = detail?.editable ? { ...detail, rows: editableRows() } : detail;
-  dirty.value = showPaste.value = false;
+  dirty.value = showPaste.value = formDirty.value = false;
   paste.value = reason.value = reasonAction.value = pasteKey.value = '';
   selectedStudent.value = detail?.rows[0]?.student || '';
   form.value = null;
@@ -109,7 +135,7 @@ function reset(detail) {
 watch(mode, (tab) => {
   if (tab !== 'history') return;
   if (dirty.value && exam.value) exam.value.rows = editableRows();
-  dirty.value = showPaste.value = false;
+  dirty.value = showPaste.value = formDirty.value = false;
   paste.value = reason.value = reasonAction.value = pasteKey.value = '';
   form.value = null;
   error.value = '';
@@ -143,6 +169,8 @@ function configure(edit) {
     });
   }
   error.value = '';
+  paste.value = reason.value = reasonAction.value = pasteKey.value = '';
+  showPaste.value = formDirty.value = false;
   form.value = edit
     ? { ...exam.value, items: exam.value.items.map((i) => ({ ...i })) }
     : { class_name: groups.value[0] || '', day: props.week, name: '', ranking: 'none', items: [newItem()] };
@@ -164,6 +192,7 @@ function commitExam() {
     else {
       exams.value.unshift(response);
       form.value = null;
+      formDirty.value = false;
       reset(await props.api('grades/' + response.id));
     }
     props.toast(id ? '計分規則已更新' : '考試已建立，可開始錄入成績');
@@ -366,7 +395,7 @@ async function drawChart() {
   observer.observe(canvas.value);
 }
 function unload(event) {
-  if (dirty.value) {
+  if (pending.value) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -383,29 +412,78 @@ defineExpose({ changedView });
 </script>
 
 <template>
-  <section class="grades">
+  <PageTemplate title="考試與成績" :description="description" class="grades">
+    <template v-if="exam && !form" #context>
+      <select
+        aria-label="選擇考試"
+        class="exam-picker"
+        :disabled="busy"
+        :value="exam.id"
+        @change="
+          select(Number($event.target.value));
+          $event.target.value = exam.id;
+        "
+      >
+        <option v-for="e in exams" :key="e.id" :value="e.id">
+          {{ e.day }}　{{ e.class_name }} · {{ e.name }}（{{ states[e.state] }}）
+        </option>
+      </select>
+    </template>
+    <template #actions>
+      <button
+        v-if="form"
+        class="btn primary"
+        type="submit"
+        form="grade-editor"
+        :disabled="busy || !form.class_name"
+      >
+        <Check />{{ form.id ? '更新規則' : '建立考試' }}
+      </button>
+      <button
+        v-else-if="mode === 'entry' && exam?.editable && dirty"
+        class="btn primary"
+        :disabled="busy || !!preview.invalid"
+        @click="save"
+      >
+        <Save />儲存草稿
+      </button>
+      <button
+        v-else-if="mode === 'entry' && director && exam?.state === 'review' && !exam.historical"
+        class="btn primary"
+        :disabled="busy || !!reasonAction"
+        @click="action('approve')"
+      >
+        <Check />核准發布
+      </button>
+      <button v-else-if="academic" class="btn primary" :disabled="busy" @click="configure(false)">
+        <Plus />建立考試
+      </button>
+    </template>
+    <template v-if="exam && !form" #subtabs>
+      <PageTabs
+        :items="tabs"
+        :model-value="mode"
+        :disabled="busy"
+        @update:model-value="mode !== $event && emit('tab', $event)"
+      />
+    </template>
+
     <div v-if="error" ref="firstError" class="error" role="alert">{{ error }}</div>
     <fieldset :disabled="busy">
-      <form v-if="form" class="board" @submit.prevent="commitExam">
-        <div class="bar">
-          <button
-            type="button"
-            class="text"
-            @click="
-              form = null;
-              error = '';
-            "
-          >
-            <ArrowLeft /> 返回
-          </button>
+      <form
+        v-if="form"
+        id="grade-editor"
+        class="board"
+        @submit.prevent="commitExam"
+        @input="formDirty = true"
+        @change="formDirty = true"
+      >
+        <div class="rack editor-title">
+          <button type="button" class="text" @click="leaveForm"><ArrowLeft /> 返回</button>
           <h2>{{ form.id ? '調整計分規則' : '建立考試' }}</h2>
-          <div class="spacer"></div>
-          <button class="btn primary" :disabled="!form.class_name">
-            <Check />{{ form.id ? '更新規則' : '建立考試' }}
-          </button>
         </div>
         <div class="padded">
-          <div class="flex">
+          <div class="rack">
             <label
               >考試名稱<input
                 v-model.trim="form.name"
@@ -495,7 +573,10 @@ defineExpose({ changedView });
                 class="text"
                 :disabled="fieldLock || form.items.length === 1"
                 aria-label="刪除分項"
-                @click="form.items.splice(index, 1)"
+                @click="
+                  form.items.splice(index, 1);
+                  formDirty = true;
+                "
               >
                 <Trash2 />
               </button>
@@ -505,7 +586,10 @@ defineExpose({ changedView });
             type="button"
             class="btn"
             v-if="!fieldLock && form.items.length < 30"
-            @click="form.items.push(newItem())"
+            @click="
+              form.items.push(newItem());
+              formDirty = true;
+            "
           >
             <Plus />新增分項
           </button>
@@ -518,51 +602,8 @@ defineExpose({ changedView });
       </form>
 
       <template v-else>
-        <div class="toolbar">
-          <select
-            v-if="exam"
-            aria-label="選擇考試"
-            class="exam-picker"
-            :value="exam.id"
-            @change="
-              select(Number($event.target.value));
-              $event.target.value = exam.id;
-            "
-          >
-            <option v-for="e in exams" :key="e.id" :value="e.id">
-              {{ e.day }}　{{ e.class_name }} · {{ e.name }}（{{ states[e.state] }}）
-            </option>
-          </select>
-          <div class="tabs" v-if="exam">
-            <button :class="{ chosen: mode === 'entry' }" @click="mode !== 'entry' && emit('tab', 'entry')">
-              <BookOpenCheck />成績表
-            </button>
-            <button
-              :class="{ chosen: mode === 'history' }"
-              @click="mode !== 'history' && emit('tab', 'history')"
-            >
-              <ChartIcon />歷次學情
-            </button>
-          </div>
-          <div class="spacer"></div>
-          <button class="btn" @click="load()"><RefreshCw />重新載入</button>
-          <button class="btn primary" v-if="academic && exam" @click="configure(false)">
-            <Plus />建立考試
-          </button>
-        </div>
-        <div v-if="!exam" class="board blank">
-          <BookOpenCheck />
-          <h2>{{ initialized ? '暫無可查看的考試' : '正在載入考試' }}</h2>
-          <template v-if="initialized">
-            <p v-if="academic">選定班級和日期後，可按科目指派授課教師，設定分項、折算及排名。</p>
-            <p v-else-if="user.role === 'teacher'">教務指派後，您可在此錄入授課班級的指定分項。</p>
-            <p v-else>此處會列出您有權查看的考試。</p>
-            <button class="btn primary" v-if="academic" @click="configure(false)"><Plus />建立考試</button>
-          </template>
-        </div>
-        <div v-else-if="mode === 'history'" class="board" :aria-busy="historyLoading">
-          <div class="bar">
-            <h2>{{ exam.class_name }}</h2>
+        <DataToolbar :disabled="busy">
+          <template v-if="exam && mode === 'history'">
             <select
               v-if="exam.rows.length"
               aria-label="學生"
@@ -577,59 +618,8 @@ defineExpose({ changedView });
                 }}{{ s.mode !== 'total' ? ' × ' + s.factor : '' }}
               </option>
             </select>
-            <div class="spacer"></div>
-            <span class="fine">只顯示本班已發布的最新版本</span>
-          </div>
-          <template v-if="line">
-            <div
-              ref="canvas"
-              class="chart"
-              role="img"
-              :aria-label="selectedStudent + ' ' + line.label + ' 歷次折算成績'"
-            ></div>
-            <div class="scroll">
-              <table class="records">
-                <thead>
-                  <tr>
-                    <th>日期</th>
-                    <th>考試</th>
-                    <th>版本</th>
-                    <th>錄入值</th>
-                    <th>計分結果</th>
-                    <th>班排名</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="p in line.points" :key="p.id">
-                    <td>{{ p.day }}</td>
-                    <td>{{ p.name }}</td>
-                    <td>V{{ p.version }}</td>
-                    <td>{{ p.raw ?? '—' }}</td>
-                    <td>{{ p.value ?? '—' }}</td>
-                    <td>{{ p.rank ?? '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
           </template>
-          <div v-else class="blank">
-            <ChartIcon />
-            <h2 v-if="!exam.rows.length">本場考試尚無學生名單</h2>
-            <h2 v-else-if="historyLoading">正在載入歷次學情</h2>
-            <h2 v-else-if="!error">該生尚無已發布成績</h2>
-          </div>
-        </div>
-
-        <div v-else class="board">
-          <div class="bar">
-            <h2>{{ exam.name }}</h2>
-            <span class="badge" :class="exam.state"
-              >{{ exam.historical ? '歷史版本' : states[exam.state] }} · V{{ exam.version }}</span
-            >
-            <span class="fine"
-              >{{ exam.rows.length }} 人　已錄入 {{ scoreCount - missing }} / {{ scoreCount }} 格</span
-            >
-            <div class="spacer"></div>
+          <template v-else-if="exam">
             <select
               v-if="exam.versions.length"
               aria-label="已發布版本"
@@ -644,16 +634,109 @@ defineExpose({ changedView });
                 V{{ item.version }} · {{ item.at }} · {{ item.approver }}
               </option>
             </select>
-            <button v-if="exam.editable && academic" class="btn" @click="configure(true)">
-              <Settings2 />計分規則
+            <template v-if="exam.editable">
+              <button class="btn" @click="showPaste = !showPaste"><ClipboardPaste />批量貼上</button>
+              <button class="btn" :disabled="dirty" @click="download(true)">
+                <FileSpreadsheet />下載模板
+              </button>
+              <button class="btn" :disabled="dirty" @click="file.click()"><Upload />匯入 Excel</button>
+              <input type="file" hidden ref="file" accept=".xlsx" @change="upload" />
+            </template>
+          </template>
+          <template #actions>
+            <button class="btn" @click="load()"><RefreshCw />重新載入</button>
+            <button v-if="exam && mode === 'entry'" class="btn" :disabled="dirty" @click="download(false)">
+              <Download />匯出成績
             </button>
             <button
-              v-if="exam.editable"
-              class="btn primary"
-              :disabled="!dirty || !!preview.invalid"
-              @click="save"
+              v-if="academic && mode === 'entry' && (dirty || (exam?.state === 'review' && director))"
+              class="btn"
+              @click="configure(false)"
             >
-              <Save />儲存草稿
+              <Plus />建立考試
+            </button>
+          </template>
+        </DataToolbar>
+
+        <DataTableCard v-if="!exam" empty>
+          <template #empty>
+            <EmptyState
+              :icon="BookOpenCheck"
+              :title="busy ? '正在載入考試' : initialized ? '暫無可查看的考試' : '無法載入考試'"
+              :description="
+                academic
+                  ? '選定班級和日期後，可按科目指派授課教師，設定分項、折算及排名。'
+                  : user.role === 'teacher'
+                    ? '教務指派後，您可在此錄入授課班級的指定分項。'
+                    : '此處會列出您有權查看的考試。'
+              "
+            />
+          </template>
+        </DataTableCard>
+        <DataTableCard
+          v-else-if="mode === 'history'"
+          :aria-busy="historyLoading"
+          :empty="!line"
+          sticky-first-col
+        >
+          <template v-if="line" #header>
+            <div
+              ref="canvas"
+              class="chart"
+              role="img"
+              :aria-label="selectedStudent + ' ' + line.label + ' 歷次折算成績'"
+            ></div>
+          </template>
+          <template #empty>
+            <EmptyState
+              :icon="ChartIcon"
+              :title="
+                !exam.rows.length
+                  ? '本場考試尚無學生名單'
+                  : historyLoading
+                    ? '正在載入歷次學情'
+                    : error
+                      ? '無法載入歷次學情'
+                      : '該生尚無已發布成績'
+              "
+            />
+          </template>
+          <table class="records">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>考試</th>
+                <th>版本</th>
+                <th>錄入值</th>
+                <th>計分結果</th>
+                <th>班排名</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="p in line.points" :key="p.id">
+                <td>{{ p.day }}</td>
+                <td>{{ p.name }}</td>
+                <td>V{{ p.version }}</td>
+                <td>{{ p.raw ?? '—' }}</td>
+                <td>{{ p.value ?? '—' }}</td>
+                <td>{{ p.rank ?? '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </DataTableCard>
+
+        <DataTableCard v-else class="marks" :empty="!exam.rows.length" sticky-first-col>
+          <template #header>
+            <h2>{{ exam.name }}</h2>
+            <span class="badge" :class="exam.state">
+              {{ exam.historical ? '歷史版本' : states[exam.state] }} · V{{ exam.version }}
+            </span>
+            <span class="fine"
+              >{{ exam.rows.length }} 人　已錄入 {{ scoreCount - missing }} / {{ scoreCount }} 格</span
+            >
+            <div class="spacer"></div>
+            <button v-if="exam.editable && academic" class="btn" @click="configure(true)">
+              <Settings2 />計分規則
             </button>
             <button
               v-if="!exam.historical && academic && exam.state === 'draft'"
@@ -663,30 +746,23 @@ defineExpose({ changedView });
             >
               送交審核<ArrowRight />
             </button>
-            <template v-if="!exam.historical && director && exam.state === 'review'">
-              <button class="btn" @click="action('return')">退回修正</button>
-              <button class="btn primary" @click="action('approve')"><Check />核准發布</button>
-            </template>
+            <button
+              v-if="!exam.historical && director && exam.state === 'review'"
+              class="btn"
+              :disabled="!!reasonAction"
+              @click="action('return')"
+            >
+              退回修正
+            </button>
             <button
               v-if="!exam.historical && academic && exam.state === 'published'"
               class="btn"
+              :disabled="!!reasonAction"
               @click="action('reopen')"
             >
               開啟修訂
             </button>
-          </div>
-          <div class="tools">
-            <div class="flex">
-              <template v-if="exam.editable">
-                <button class="text" @click="showPaste = !showPaste"><ClipboardPaste />批量貼上</button>
-                <button class="text" :disabled="dirty" @click="download(true)">
-                  <FileSpreadsheet />下載模板
-                </button>
-                <button class="text" :disabled="dirty" @click="file.click()"><Upload />匯入 Excel</button>
-                <input type="file" hidden ref="file" accept=".xlsx" @change="upload" />
-              </template>
-              <button class="text" :disabled="dirty" @click="download(false)"><Download />匯出成績</button>
-              <div class="spacer"></div>
+            <div class="tools">
               <span class="warn" v-if="dirty">
                 {{
                   exam.totals.length
@@ -696,181 +772,164 @@ defineExpose({ changedView });
               </span>
               <span v-else-if="exam.approved_by" class="fine">核准人　{{ exam.approved_by }}</span>
               <span class="fine" v-else-if="exam.editable">可填 0、98A+↑ 或「缺考」。空白為未錄入。</span>
-            </div>
-            <div v-if="preview.invalid" class="validation" role="status">
-              {{ preview.invalid }} 格成績有誤，請修正後再儲存。
-              <button class="text" @click="firstInvalid">前往第一個錯誤</button>
-            </div>
-            <p v-if="exam.editable && exam.rows.length" class="fine">
-              按 Enter 或 ↓ 錄入下一位學生，按 ↑ 回到上一位。
-            </p>
-            <p class="fine" v-if="exam.totals.length">
-              {{ exam.state === 'published' ? '正式成績' : '試算，未發布' }} · {{ ranks[exam.ranking] }}。
-              計入項若有缺考或未錄入，該總分及名次留空。排名以本班總分為準。
-            </p>
-            <div class="info" v-if="exam.reason">修訂紀錄　{{ exam.reason }}</div>
-            <form v-if="reasonAction" class="flex" @submit.prevent="action(reasonAction)">
-              <input
-                class="reason"
-                required
-                v-model.trim="reason"
-                maxlength="200"
-                :placeholder="labels[reasonAction] + '原因'"
-              />
-              <button class="btn primary">確認{{ labels[reasonAction] }}</button>
-              <button
-                class="btn"
-                type="button"
-                @click="
-                  reasonAction = '';
-                  reason = '';
-                "
-              >
-                取消
-              </button>
-            </form>
-            <div v-if="showPaste" class="paste">
-              <div class="flex">
-                <select v-model="pasteKey" aria-label="貼上分項">
-                  <option value="">按表頭順序貼上全部分項</option>
-                  <option v-for="i in exam.items" :key="i.id" :value="i.id">{{ i.label }}</option>
-                </select>
-                <span class="fine"
-                  >第一欄為學生姓名，後接分數，不含標題。貼上與 Excel 匯入均會跳過空白格。</span
-                >
+              <div v-if="preview.invalid" class="error validation" role="status">
+                {{ preview.invalid }} 格成績有誤，請修正後再儲存。
+                <button class="text" @click="firstInvalid">前往第一個錯誤</button>
               </div>
-              <textarea v-model="paste" rows="4" placeholder="從 Excel 複製姓名及分數，貼在這裡"></textarea>
-              <div class="flex">
-                <button class="btn primary" @click="applyPaste">套用至草稿</button>
+              <p v-if="exam.editable && exam.rows.length" class="fine">
+                按 Enter 或 ↓ 錄入下一位學生，按 ↑ 回到上一位。
+              </p>
+              <p class="fine" v-if="exam.totals.length">
+                {{ exam.state === 'published' ? '正式成績' : '試算，未發布' }} · {{ ranks[exam.ranking] }}。
+                計入項若有缺考或未錄入，該總分及名次留空。排名以本班總分為準。
+              </p>
+              <div class="info" v-if="exam.reason">修訂紀錄　{{ exam.reason }}</div>
+              <form v-if="reasonAction" class="rack" @submit.prevent="action(reasonAction)">
+                <input
+                  class="reason"
+                  required
+                  v-model.trim="reason"
+                  maxlength="200"
+                  :placeholder="labels[reasonAction] + '原因'"
+                />
+                <button class="btn">確認{{ labels[reasonAction] }}</button>
                 <button
                   class="btn"
+                  type="button"
                   @click="
-                    showPaste = false;
-                    paste = '';
+                    reasonAction = '';
+                    reason = '';
                   "
                 >
-                  <X />取消
+                  取消
                 </button>
+              </form>
+              <div v-if="showPaste" class="paste">
+                <div class="rack">
+                  <select v-model="pasteKey" aria-label="貼上分項">
+                    <option value="">按表頭順序貼上全部分項</option>
+                    <option v-for="i in exam.items" :key="i.id" :value="i.id">{{ i.label }}</option>
+                  </select>
+                  <span class="fine"
+                    >第一欄為學生姓名，後接分數，不含標題。貼上與 Excel 匯入均會跳過空白格。</span
+                  >
+                </div>
+                <textarea v-model="paste" rows="4" placeholder="從 Excel 複製姓名及分數，貼在這裡"></textarea>
+                <div class="rack">
+                  <button class="btn" @click="applyPaste">套用至草稿</button>
+                  <button
+                    class="btn"
+                    @click="
+                      showPaste = false;
+                      paste = '';
+                    "
+                  >
+                    <X />取消
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-          <div v-if="!exam.rows.length" class="blank"><h2>本場考試尚無學生名單</h2></div>
-          <div v-else ref="marks" class="scroll marks">
-            <table class="records">
-              <thead>
-                <tr>
-                  <th>學生</th>
-                  <th v-for="i in exam.items" :key="i.id">
-                    {{ i.label }}
-                    <small
-                      >{{ i.mode === 'raw' ? '原始' : '已折算' }} {{ i.maximum }} × {{ i.factor }}
-                      {{ i.a ? 'A' : '' }}{{ i.b ? 'B' : '' }}</small
-                    >
-                    <small>{{ i.subject }} · {{ i.teacher || '教務' }}</small>
-                  </th>
-                  <th v-for="t in exam.totals" :key="t.key">
-                    {{ t.key.toUpperCase() }} 總分{{ exam.ranking !== 'none' ? ' ／ 班排名' : '' }}
-                    <small>滿分 {{ t.maximum }}</small>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(r, rowIndex) in exam.rows" :key="r.student">
-                  <td>
-                    <button class="text" title="查看歷次學情" @click="historyFor(r.student)">
-                      {{ r.student }}
-                    </button>
-                  </td>
-                  <td v-for="(i, columnIndex) in exam.items" :key="i.id">
-                    <input
-                      v-if="exam.editable"
-                      :aria-label="r.student + ' ' + i.label"
-                      :data-row="rowIndex"
-                      :data-col="columnIndex"
-                      :aria-invalid="!!preview.rows[rowIndex].errors[i.id]"
-                      :aria-describedby="
-                        preview.rows[rowIndex].errors[i.id]
-                          ? 'mark-' + rowIndex + '-' + columnIndex
-                          : undefined
-                      "
-                      autocomplete="off"
-                      v-model="r.values[i.id]"
-                      maxlength="30"
-                      @input="dirty = true"
-                      @keydown="moveMark($event, rowIndex, columnIndex)"
-                      placeholder="待錄入"
-                    />
-                    <span v-else>{{ r.values[i.id] || '—' }}</span>
-                    <small
-                      v-if="preview.rows[rowIndex].errors[i.id]"
-                      :id="'mark-' + rowIndex + '-' + columnIndex"
-                      class="mark-error"
-                      >{{ preview.rows[rowIndex].errors[i.id] }}</small
-                    >
-                  </td>
-                  <td v-for="t in exam.totals" :key="t.key">
-                    <strong :class="{ estimated: dirty }">
-                      {{ (dirty ? preview.rows[rowIndex].totals[t.key] : r[t.key]) ?? '—' }}
-                    </strong>
-                    <span class="fine" v-if="exam.ranking !== 'none' && !dirty">
-                      ／ {{ r[t.key + '_rank'] ?? '—' }}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+          </template>
+          <template #empty>
+            <EmptyState :icon="BookOpenCheck" title="本場考試尚無學生名單" />
+          </template>
+          <table ref="marks" class="records">
+            <thead>
+              <tr>
+                <th>學生</th>
+                <th v-for="i in exam.items" :key="i.id">
+                  {{ i.label }}
+                  <small
+                    >{{ i.mode === 'raw' ? '原始' : '已折算' }} {{ i.maximum }} × {{ i.factor }}
+                    {{ i.a ? 'A' : '' }}{{ i.b ? 'B' : '' }}</small
+                  >
+                  <small>{{ i.subject }} · {{ i.teacher || '教務' }}</small>
+                </th>
+                <th v-for="t in exam.totals" :key="t.key">
+                  {{ t.key.toUpperCase() }} 總分{{ exam.ranking !== 'none' ? ' ／ 班排名' : '' }}
+                  <small>滿分 {{ t.maximum }}</small>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, rowIndex) in exam.rows" :key="r.student">
+                <td>
+                  <button class="text" title="查看歷次學情" @click="historyFor(r.student)">
+                    {{ r.student }}
+                  </button>
+                </td>
+                <td v-for="(i, columnIndex) in exam.items" :key="i.id">
+                  <input
+                    v-if="exam.editable"
+                    :aria-label="r.student + ' ' + i.label"
+                    :data-row="rowIndex"
+                    :data-col="columnIndex"
+                    :aria-invalid="!!preview.rows[rowIndex].errors[i.id]"
+                    :aria-describedby="
+                      preview.rows[rowIndex].errors[i.id] ? 'mark-' + rowIndex + '-' + columnIndex : undefined
+                    "
+                    autocomplete="off"
+                    v-model="r.values[i.id]"
+                    maxlength="30"
+                    @input="dirty = true"
+                    @keydown="moveMark($event, rowIndex, columnIndex)"
+                    placeholder="待錄入"
+                  />
+                  <span v-else>{{ r.values[i.id] || '—' }}</span>
+                  <small
+                    v-if="preview.rows[rowIndex].errors[i.id]"
+                    :id="'mark-' + rowIndex + '-' + columnIndex"
+                    class="mark-error"
+                    >{{ preview.rows[rowIndex].errors[i.id] }}</small
+                  >
+                </td>
+                <td v-for="t in exam.totals" :key="t.key">
+                  <strong :class="{ estimated: dirty }">
+                    {{ (dirty ? preview.rows[rowIndex].totals[t.key] : r[t.key]) ?? '—' }}
+                  </strong>
+                  <span class="fine" v-if="exam.ranking !== 'none' && !dirty">
+                    ／ {{ r[t.key + '_rank'] ?? '—' }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </DataTableCard>
       </template>
     </fieldset>
-  </section>
+  </PageTemplate>
 </template>
 
 <style scoped>
-.grades,
-fieldset {
-  min-width: 0;
-  max-width: 100%;
-}
 fieldset {
   margin: 0;
   border: 0;
   padding: 0;
   min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4, 16px);
 }
 h2 {
   font-size: 17px;
   line-height: 1.45;
   margin: 0;
 }
-svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
+.editor-title {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
 }
-.error {
-  margin: 0 0 14px;
+.padded {
+  padding: 18px 20px 22px;
 }
 .info {
   margin-top: 14px;
 }
-.flex,
-.bar,
 .checkline {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-}
-.bar {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.bar + .padded {
-  padding: 18px 20px 22px;
-}
-.spacer {
-  flex: 1;
 }
 .fine,
 small {
@@ -886,13 +945,6 @@ small {
 .warn {
   font-size: 13px;
   color: var(--warning);
-}
-.text,
-.tabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
 }
 input:not([type='checkbox']):not([hidden]),
 textarea,
@@ -931,7 +983,7 @@ label {
   gap: 5px;
   min-width: 0;
 }
-.padded .flex > label {
+.padded .rack > label {
   flex: 1 1 150px;
 }
 .rule {
@@ -961,20 +1013,6 @@ label {
   accent-color: var(--brand);
   margin: 0;
 }
-.blank {
-  padding: 62px 15px;
-  text-align: center;
-}
-.blank > svg {
-  width: 37px;
-  height: 37px;
-  color: var(--brand);
-  margin-bottom: 10px;
-}
-.blank p {
-  margin: 8px 0 20px;
-  color: var(--text-muted);
-}
 .badge {
   font-weight: 600;
   color: var(--draft);
@@ -992,7 +1030,8 @@ label {
   color: var(--success);
 }
 .tools {
-  padding: 10px 18px;
+  flex-basis: 100%;
+  min-width: 0;
 }
 .tools p {
   margin: 6px 0 1px 3px;
@@ -1015,9 +1054,7 @@ label {
   width: 100%;
   height: 255px;
 }
-.marks {
-  max-height: 60vh;
-  border-top: 1px solid var(--border-subtle);
+.marks :deep(.scroll) {
   scroll-padding: 90px 12px 12px 130px;
 }
 .marks table {
@@ -1028,23 +1065,14 @@ label {
 .marks td {
   padding: 8px 16px;
   min-width: 136px;
-  background: var(--bg-surface);
-}
-.marks th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--bg-subtle);
 }
 .marks tr :is(td, th):first-child {
-  position: sticky;
-  left: 0;
-  z-index: 2;
   min-width: 114px;
-  border-right: 1px solid var(--border-subtle);
 }
-.marks th:first-child {
-  z-index: 3;
+.marks td:first-child .text {
+  max-width: min(210px, 35vw);
+  white-space: normal;
+  text-align: left;
 }
 .marks td input:not([hidden]):not([type='checkbox']) {
   width: 116px;
@@ -1065,12 +1093,7 @@ label {
   white-space: normal;
 }
 .validation {
-  margin: 8px 0;
-  padding: 5px 10px;
-  font-size: 13px;
-  border-radius: var(--radius-sm);
-  color: var(--danger);
-  background: var(--danger-bg);
+  margin-top: 8px;
 }
 .validation button {
   color: inherit;
@@ -1086,14 +1109,9 @@ label {
   }
 }
 @media (max-width: 680px) {
-  .bar,
-  .tools,
-  .bar + .padded {
+  .editor-title,
+  .padded {
     padding: 12px;
-  }
-  .bar .spacer,
-  .flex .spacer {
-    display: none;
   }
   .rule {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1106,12 +1124,6 @@ label {
   .exam-picker {
     width: 100%;
   }
-  .grades .toolbar {
-    gap: 7px;
-  }
-  .grades .btn {
-    padding: 0 10px;
-  }
   .marks td,
   .marks th {
     padding: 8px 11px;
@@ -1123,7 +1135,7 @@ label {
   .marks td input:not([hidden]):not([type='checkbox']) {
     width: 96px;
   }
-  .marks {
+  .marks :deep(.scroll) {
     scroll-padding-left: 100px;
   }
   .mark-error {

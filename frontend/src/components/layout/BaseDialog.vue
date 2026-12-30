@@ -1,16 +1,30 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount, useId } from 'vue';
+import { ref, watch, onMounted, onBeforeUnmount, useId } from 'vue';
 import { X } from 'lucide-vue-next';
-const props = defineProps({ title: { type: String, required: true }, busy: Boolean, bodyClass: String });
+const props = defineProps({
+  title: { type: String, required: true },
+  busy: Boolean,
+  saving: Boolean,
+  error: String,
+  bodyClass: String,
+});
 const emit = defineEmits(['close', 'submit']);
-const el = ref(null);
+const el = ref(null),
+  alert = ref(null);
+watch(
+  () => props.error,
+  (message) => {
+    if (message) alert.value?.scrollIntoView({ block: 'nearest' });
+  },
+  { flush: 'post' },
+);
 const titleId = useId();
 let composing = false,
   ignoreCancel = false,
   backdropDown = false,
   timer;
 function close() {
-  if (!props.busy && !composing) emit('close');
+  if (!(props.busy || props.saving) && !composing) emit('close');
 }
 function cancel(e) {
   e.preventDefault();
@@ -41,7 +55,7 @@ function clicked(e) {
   backdropDown = false;
 }
 function submit(e) {
-  if (!props.busy && !composing && !e.isComposing) emit('submit');
+  if (!(props.busy || props.saving) && !composing && !e.isComposing) emit('submit');
 }
 onMounted(() => el.value.showModal());
 onBeforeUnmount(() => {
@@ -54,7 +68,7 @@ onBeforeUnmount(() => {
     ref="el"
     class="base-dialog"
     :aria-labelledby="titleId"
-    :aria-busy="busy"
+    :aria-busy="busy || saving"
     @cancel="cancel"
     @keydown="onKey"
     @compositionstart="composing = true"
@@ -65,10 +79,15 @@ onBeforeUnmount(() => {
     <form class="dialog" @submit.prevent="submit">
       <div class="dhead">
         <h2 :id="titleId">{{ title }}</h2>
-        <button type="button" aria-label="關閉" class="bare" :disabled="busy" @click="close"><X /></button>
+        <button type="button" aria-label="關閉" class="bare" :disabled="busy || saving" @click="close">
+          <X />
+        </button>
       </div>
-      <div class="dbody" :class="bodyClass" :inert="busy"><slot /></div>
-      <div v-if="$slots.footer" class="dfoot" :inert="busy"><slot name="footer" /></div>
+      <div class="dbody" :class="bodyClass" :inert="busy || saving">
+        <slot />
+        <div v-if="error" ref="alert" role="alert" class="error">{{ error }}<slot name="error" /></div>
+      </div>
+      <div v-if="$slots.footer" class="dfoot" :inert="busy || saving"><slot name="footer" /></div>
     </form>
   </dialog>
 </template>

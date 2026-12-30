@@ -1,8 +1,27 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
-import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCw, Undo2 } from 'lucide-vue-next';
-import { today, now, add, mon, minutesBetween, dayNames, weekDays } from './utils/date.js';
-import { useDebounce } from './utils/useDebounce.js';
+import {
+  ArrowLeft,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardList,
+  Clock,
+  LogIn,
+  NotebookPen,
+  RefreshCw,
+  Undo2,
+  UserMinus,
+  Users,
+} from 'lucide-vue-next';
+import { today, now, mon, minutesBetween, dayNames, weekDays } from '../../utils/date.js';
+import PageTemplate from '../../components/layout/PageTemplate.vue';
+import PageTabs from '../../components/layout/PageTabs.vue';
+import KpiStrip from '../../components/layout/KpiStrip.vue';
+import DataToolbar from '../../components/layout/DataToolbar.vue';
+import DataTableCard from '../../components/layout/DataTableCard.vue';
+import EmptyState from '../../components/layout/EmptyState.vue';
+import WeekPicker from '../../components/ui/WeekPicker.vue';
 
 const props = defineProps({
   api: Function,
@@ -20,14 +39,32 @@ const teacher = computed(() => props.user.role === 'teacher');
 const status = { blank: '未點名', draft: '草稿', submitted: '待覆核', approved: '已核准' };
 const roll = { present: '出席', late: '遲到', early: '早退', leave: '請假', absent: '缺勤' };
 const leaves = { requested: '待審批', approved: '待銷假', returned: '已銷假', rejected: '已駁回' };
-const tabs = computed(() => ({
-  roll: '逐課點名',
-  follow: '缺勤跟進',
-  ...(teacher.value ? {} : { leave: '請銷假', campus: '到離校' }),
-}));
+const tabs = computed(() => [
+  { key: 'roll', label: '逐課點名', icon: ClipboardList },
+  { key: 'follow', label: '缺勤跟進', count: data.value?.stats.missing || undefined, icon: UserMinus },
+  ...(teacher.value
+    ? []
+    : [
+        { key: 'leave', label: '請銷假', icon: NotebookPen },
+        { key: 'campus', label: '到離校', icon: LogIn },
+      ]),
+]);
 const fmt = (d) => d?.slice(0, 16).replace('T', ' ');
 const week = computed(() => mon(props.week || today()));
-const tab = computed(() => (Object.hasOwn(tabs.value, props.routeTab) ? props.routeTab : 'roll'));
+const tab = computed(() => (tabs.value.some((t) => t.key === props.routeTab) ? props.routeTab : 'roll'));
+const descriptions = {
+  roll: '選擇課次點名及登記實授。每週統計包含已儲存的草稿。',
+  follow: '按課次核對缺勤，登記聯絡與跟進結果。',
+  leave: '管理本週假單和逾期未結事項。銷假後，請在「到離校」另行登記返校。',
+  campus: '按學生及時間查閱本週到校和離校紀錄。',
+};
+const description = computed(() => {
+  if (!props.lessonId) return descriptions[tab.value];
+  const lesson = detail.value?.lesson;
+  return lesson
+    ? [lesson.date, lesson.start + '–' + lesson.end, lesson.subject, lesson.group || lesson.kind].join(' · ')
+    : '';
+});
 const loadingWeek = ref(false),
   loadingLesson = ref(false),
   saving = ref(false);
@@ -40,11 +77,24 @@ const search = ref(''),
   day = ref(''),
   onlyPending = ref(false);
 const byName = ref('');
-const studentQuery = useDebounce(byName);
-const lessonQuery = useDebounce(search);
+const queries = reactive({ follow: '', leave: '', campus: '' });
 const people = computed(
-  () => data.value?.pupils.filter((x) => x.student.includes(studentQuery.value.trim())) || [],
+  () => data.value?.pupils.filter((x) => x.student.includes(byName.value.trim())) || [],
 );
+const lessonFilters = computed(() => [
+  day.value && {
+    label: day.value,
+    clear: () => {
+      day.value = '';
+    },
+  },
+  stage.value && {
+    label: status[stage.value],
+    clear: () => {
+      stage.value = '';
+    },
+  },
+]);
 const followText = reactive({}),
   reply = reactive({}),
   returns = reactive({});
@@ -57,17 +107,29 @@ const records = computed(
       (l) =>
         (!day.value || l.date === day.value) &&
         (!stage.value || (l.record?.status || 'blank') === stage.value) &&
-        [l.subject, l.teacher, l.group, l.room].join(' ').includes(lessonQuery.value.trim()),
+        [l.subject, l.teacher, l.group, l.room].join(' ').includes(search.value.trim()),
     ) || [],
 );
 const editable = computed(
   () =>
     (teacher.value || academic.value) && (!detail.value?.record || detail.value.record.status === 'draft'),
 );
-const missing = computed(() => data.value?.missing.filter((x) => !onlyPending.value || !x.result) || []);
+const missing = computed(
+  () =>
+    data.value?.missing.filter(
+      (x) => (!onlyPending.value || !x.result) && x.student.includes(queries.follow.trim()),
+    ) || [],
+);
+const leaveRows = computed(
+  () => data.value?.leaves.filter((x) => x.student.includes(queries.leave.trim())) || [],
+);
+const eventRows = computed(
+  () => data.value?.events.filter((x) => x.student.includes(queries.campus.trim())) || [],
+);
 const followKey = (row) => row.lesson_id + '/' + row.student;
+const lessonsById = computed(() => new Map(data.value?.lessons.map((item) => [item.id, item])));
 const label = (id) => {
-  const l = data.value.lessons.find((x) => x.id === id);
+  const l = lessonsById.value.get(id);
   return l ? [l.date.slice(5), l.start, l.subject, l.group, l.teacher].join(' ') : '#' + id;
 };
 const marks = computed(() => detail.value?.marks || []);
@@ -75,12 +137,12 @@ const pending = computed(() => marks.value.filter((x) => x.status === 'pending')
 const stats = computed(() => {
   const s = data.value.stats;
   return [
-    ['應到人次', s.expected],
-    ['出席', s.present],
-    ['遲到 / 早退', s.late + ' / ' + s.early],
-    ['請假', s.leave],
-    ['缺勤', s.absent],
-    ['未點 / 待核', s.unmarked + s.pending],
+    { label: '應到人次', value: s.expected, icon: Users, tone: 'brand' },
+    { label: '出席', value: s.present, icon: CheckCircle2, tone: 'success' },
+    { label: '遲到 / 早退', value: s.late + ' / ' + s.early, icon: Clock, tone: 'warning' },
+    { label: '請假', value: s.leave, icon: NotebookPen, tone: 'brand' },
+    { label: '缺勤', value: s.absent, icon: UserMinus, tone: 'danger' },
+    { label: '未點 / 待核', value: s.unmarked + s.pending, icon: ClipboardList, tone: 'draft' },
   ];
 });
 const duration = computed(() =>
@@ -311,63 +373,47 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="att" :class="{ changing: loadingWeek && !lessonId }" :aria-busy="busy">
-    <div class="bar">
-      <template v-if="lessonId">
-        <button class="btn" :disabled="saving" @click="emit('lesson', null)"><ArrowLeft />返回清單</button>
-        <strong v-if="detail"
-          >{{ detail.lesson.date }}　{{ detail.lesson.start }}–{{ detail.lesson.end }}</strong
-        >
-      </template>
-      <template v-else>
-        <div class="tabs">
-          <button
-            v-for="(item, i) in tabs"
-            :key="i"
-            :disabled="busy"
-            :class="{ chosen: tab === i }"
-            :aria-pressed="tab === i"
-            @click="tab !== i && emit('tab', i)"
-          >
-            {{ item
-            }}<span v-if="i === 'follow' && data?.stats.missing" class="count">{{ data.stats.missing }}</span>
-          </button>
-        </div>
-        <div class="row">
-          <button class="btn" :disabled="busy" aria-label="上一週" @click="changeWeek(add(week, -7))">
-            <ChevronLeft />
-          </button>
-          <input
-            aria-label="選取週內日期"
-            type="date"
-            min="2001-01-01"
-            max="2098-12-31"
-            :value="week"
-            :disabled="busy"
-            @change="
-              changeWeek($event.target.value);
-              $event.target.value = week;
-            "
-          />
-          <button class="btn" :disabled="busy" aria-label="下一週" @click="changeWeek(add(week, 7))">
-            <ChevronRight />
-          </button>
-          <button class="btn" :disabled="busy" @click="changeWeek(today())">本週</button>
-        </div>
-      </template>
-      <button class="btn" :disabled="busy" @click="reload" aria-label="重新載入" title="重新載入">
+  <PageTemplate title="考勤與實授" :description="description" class="att" :aria-busy="busy">
+    <template #context>
+      <button v-if="lessonId" class="btn" :disabled="saving" @click="emit('lesson', null)">
+        <ArrowLeft />返回清單
+      </button>
+      <WeekPicker v-else :week="week" :disabled="busy" @week="changeWeek" />
+      <button
+        v-if="lessonId || !data"
+        class="btn"
+        :disabled="busy"
+        @click="reload"
+        aria-label="重新載入"
+        title="重新載入"
+      >
         <RefreshCw />
       </button>
-    </div>
-    <p role="alert" class="notice" v-if="error">{{ error }}</p>
-    <div class="empty board" v-if="lessonId ? !detail : !data">
-      {{ busy ? '正在讀取考勤資料…' : '未取得考勤資料，請重新載入。' }}
-    </div>
+    </template>
+    <template v-if="!lessonId" #subtabs>
+      <PageTabs
+        :items="tabs"
+        :model-value="tab"
+        :disabled="busy"
+        @update:model-value="!busy && tab !== $event && emit('tab', $event)"
+      />
+    </template>
+    <template v-if="!lessonId && tab === 'roll' && data" #kpis>
+      <KpiStrip :items="stats" />
+    </template>
 
-    <template v-else-if="detail">
+    <p role="alert" class="notice" v-if="error">{{ error }}</p>
+    <EmptyState
+      v-if="lessonId ? !detail : !data"
+      :icon="ClipboardList"
+      :title="busy ? '正在讀取考勤資料…' : '未取得考勤資料'"
+      :description="busy ? '' : '請重新載入，或返回清單選擇其他課次。'"
+    />
+
+    <section v-else-if="detail" class="roll-detail">
       <div class="board block">
         <div class="bar">
-          <h2>{{ detail.lesson.subject }} · {{ detail.lesson.group || detail.lesson.kind }}</h2>
+          <h2>實授紀錄</h2>
           <span class="pill" :class="detail.record?.status">{{
             status[detail.record?.status || 'blank']
           }}</span>
@@ -487,221 +533,362 @@ onBeforeUnmount(() => {
           <button class="btn primary" :disabled="busy" @click="review('approve')">核准並鎖定</button>
         </div>
       </div>
-    </template>
+    </section>
 
     <template v-else-if="tab === 'roll'">
-      <div class="board metrics">
-        <div v-for="[name, value] in stats" :key="name">
-          <span>{{ name }}</span
-          ><strong>{{ value }}</strong>
-        </div>
-      </div>
-      <details class="board pupils">
-        <summary>每週學生出勤統計　{{ data.pupils.length }} 人</summary>
-        <div class="bar">
-          <input type="search" aria-label="搜尋學生統計" placeholder="搜尋學生" v-model="byName" />
-          <span class="muted">統計全週課次，含草稿。未點及待核另列。</span>
-        </div>
-        <div class="pupilrow" v-for="p in people" :key="p.student">
-          <strong>{{ p.student }}</strong>
-          <span>應到 {{ p.expected }}</span
-          ><span>出席 {{ p.present }}</span
-          ><span>遲到 {{ p.late }}</span> <span>早退 {{ p.early }}</span
-          ><span>請假 {{ p.leave }}</span> <span :class="{ warn: p.absent }">缺勤 {{ p.absent }}</span
-          ><span>待點 {{ p.pending + p.unmarked }}</span>
-        </div>
-        <div v-if="!people.length" class="empty">找不到符合條件的學生。</div>
-      </details>
-      <div class="board block">
-        <div class="bar">
-          <div class="row filters">
-            <input
-              type="search"
-              v-model="search"
-              placeholder="搜尋科目、教師、班級或課室"
-              aria-label="搜尋課次"
-            />
-            <select v-model="day" aria-label="日期">
-              <option value="">全週</option>
-              <option v-for="(date, i) in days" :value="date" :key="date">
-                {{ date.slice(5) }} {{ dayNames[i] }}
-              </option>
-            </select>
-            <select v-model="stage" aria-label="實授狀態">
-              <option value="">所有狀態</option>
-              <option v-for="(name, id) in status" :value="id" :key="id">{{ name }}</option>
-            </select>
-          </div>
-          <small class="muted">全週統計含草稿　清單 {{ records.length }} 節</small>
-        </div>
-        <div v-if="!records.length" class="empty">所選範圍沒有課次。</div>
-        <button
-          class="lesson"
-          v-for="l in records"
-          :key="l.id"
+      <details class="pupils">
+        <summary class="board">每週學生出勤統計　{{ data.pupils.length }} 人</summary>
+        <DataToolbar
+          v-model:search="byName"
+          :count="people.length"
           :disabled="busy"
-          @click="emit('lesson', l.id)"
-        >
-          <div>
-            <strong>{{ l.date.slice(5) }}　{{ l.start }}–{{ l.end }}</strong
-            ><small>{{ l.teacher || '未排教師' }} · {{ l.room || '未排課室' }}</small>
-          </div>
-          <div>
-            <strong>{{ l.subject }}</strong
-            ><small>{{ l.group || l.kind }}</small>
-          </div>
-          <span class="muted">{{ l.expected ? '已點 ' + l.marked + ' / ' + l.expected : '待補名單' }}</span>
-          <span class="pill" :class="l.record?.status">{{ status[l.record?.status || 'blank'] }}</span>
-          <ChevronRight />
-        </button>
-      </div>
-    </template>
-
-    <div class="board block" v-else-if="tab === 'follow'">
-      <div class="bar">
-        <h3>本週缺勤　{{ data.stats.missing }} 筆待跟進</h3>
-        <label class="row"><input type="checkbox" v-model="onlyPending" />只看待跟進</label>
-      </div>
-      <div v-if="!missing.length" class="empty">沒有符合條件的缺勤紀錄。</div>
-      <div class="entry" v-for="r in missing" :key="followKey(r)">
-        <div class="bar">
-          <strong
-            >{{ r.student }}　<button class="link" :disabled="busy" @click="emit('lesson', r.lesson_id)">
-              {{ label(r.lesson_id) }}
-            </button></strong
-          >
-          <span class="pill" :class="r.result ? 'approved' : 'submitted'">{{
-            r.result ? '已處理' : '待跟進'
-          }}</span>
-        </div>
-        <p v-if="r.note">點名備註　{{ r.note }}</p>
-        <p v-if="r.result" class="muted">{{ r.by_user }}　{{ r.result }}</p>
-        <form v-else-if="staff" class="row" @submit.prevent="follow(r)">
-          <input
-            class="grow"
-            required
-            v-model="followText[followKey(r)]"
-            :aria-label="r.student + '跟進結果'"
-            maxlength="500"
-            placeholder="填寫聯絡情況及跟進結果"
+          placeholder="搜尋學生姓名"
+        />
+        <DataTableCard :empty="!people.length" sticky-first-col>
+          <template #empty>
+            <EmptyState :icon="Users" title="沒有符合條件的學生" description="請調整姓名或選擇其他週次。" />
+          </template>
+          <table class="records" aria-label="每週學生出勤統計">
+            <thead>
+              <tr>
+                <th>學生</th>
+                <th>應到</th>
+                <th>出席</th>
+                <th>遲到</th>
+                <th>早退</th>
+                <th>請假</th>
+                <th>缺勤</th>
+                <th>待點</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="p in people" :key="p.student">
+                <td>
+                  <strong>{{ p.student }}</strong>
+                </td>
+                <td>{{ p.expected }}</td>
+                <td>{{ p.present }}</td>
+                <td>{{ p.late }}</td>
+                <td>{{ p.early }}</td>
+                <td>{{ p.leave }}</td>
+                <td :class="{ warn: p.absent }">{{ p.absent }}</td>
+                <td>{{ p.pending + p.unmarked }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </DataTableCard>
+      </details>
+      <DataToolbar
+        v-model:search="search"
+        :count="records.length"
+        :filters="lessonFilters"
+        :disabled="busy"
+        placeholder="搜尋科目、教師、班級或課室"
+      >
+        <select v-model="day" aria-label="日期" :disabled="busy">
+          <option value="">全週</option>
+          <option v-for="(date, i) in days" :value="date" :key="date">
+            {{ date.slice(5) }} {{ dayNames[i] }}
+          </option>
+        </select>
+        <select v-model="stage" aria-label="實授狀態" :disabled="busy">
+          <option value="">所有狀態</option>
+          <option v-for="(name, id) in status" :value="id" :key="id">{{ name }}</option>
+        </select>
+        <template #actions>
+          <button class="btn" :disabled="busy" @click="reload"><RefreshCw />重新整理</button>
+        </template>
+      </DataToolbar>
+      <DataTableCard :empty="!records.length" sticky-first-col :class="{ changing: loadingWeek }">
+        <template #empty>
+          <EmptyState
+            :icon="CalendarDays"
+            title="所選範圍沒有課次"
+            description="請調整篩選條件或切換週次。"
           />
-          <button class="btn primary" :disabled="busy">完成跟進</button>
-        </form>
-      </div>
-    </div>
+        </template>
+        <table class="records lessons" aria-label="本週課次及點名進度">
+          <thead>
+            <tr>
+              <th>課次</th>
+              <th>日期及時間</th>
+              <th>教師及課室</th>
+              <th>已點 / 應到</th>
+              <th>實授狀態</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="l in records" :key="l.id" @click="!busy && emit('lesson', l.id)">
+              <td>
+                <button class="link" :disabled="busy" :aria-label="label(l.id) + '查看課次'">
+                  {{ l.subject }}
+                </button>
+                <small>{{ l.group || l.kind }}</small>
+              </td>
+              <td>
+                {{ l.date.slice(5) }}<small>{{ l.start }}–{{ l.end }}</small>
+              </td>
+              <td>
+                {{ l.teacher || '未排教師' }}<small>{{ l.room || '未排課室' }}</small>
+              </td>
+              <td>{{ l.expected ? l.marked + ' / ' + l.expected : '待補名單' }}</td>
+              <td>
+                <span class="pill" :class="l.record?.status">{{ status[l.record?.status || 'blank'] }}</span>
+              </td>
+              <td>
+                <button class="btn" :disabled="busy" :aria-label="label(l.id) + '點名詳情'">
+                  {{ (teacher || academic) && (!l.record || l.record.status === 'draft') ? '點名' : '查看' }}
+                  <ChevronRight />
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </DataTableCard>
+    </template>
 
-    <template v-else-if="tab === 'leave'">
-      <form class="board block" v-if="staff" @submit.prevent="addLeave">
-        <h3>登記請假</h3>
-        <div class="row formfields">
-          <label
-            >學生<select v-model="lease.student" required>
-              <option value="" disabled>選擇學生</option>
-              <option v-for="s in data.students" :key="s">{{ s }}</option>
-            </select></label
-          >
-          <label>開始<input type="datetime-local" v-model="lease.starts" required /></label>
-          <label>預計返校<input type="datetime-local" v-model="lease.ends" required /></label>
-          <label class="grow"
-            >請假事由<input required v-model="lease.reason" maxlength="500" placeholder="請填寫簡要事由"
-          /></label>
-          <button class="btn primary" :disabled="busy">提交假單</button>
-        </div>
-      </form>
-      <div class="board block">
-        <h3>本週假單及逾期未結事項</h3>
-        <p class="muted">教務核准後，對應課次會提示已批假。銷假會更新請假時段，返校另在「到離校」登記。</p>
-        <div v-if="!data.leaves.length" class="empty">暫無假單。</div>
-        <div v-for="r in data.leaves" :key="r.id" class="entry">
-          <div class="bar">
-            <strong>{{ r.student }}　{{ fmt(r.starts) }} 至 {{ fmt(r.ends) }}</strong>
-            <span class="pill" :class="r.overdue ? 'absent' : r.status">{{
-              r.overdue ? '逾期未銷假' : leaves[r.status]
-            }}</span>
-          </div>
-          <p>{{ r.reason }}</p>
-          <p class="muted">
-            登記人 {{ r.submitted_by }}
-            <template v-if="r.reviewed_by"> · 審批人 {{ r.reviewed_by }}　{{ r.review_note }}</template>
-            <template v-if="r.returned_at">
-              · 返校 {{ fmt(r.returned_at) }} · 銷假人 {{ r.returned_by }}</template
+    <template v-else>
+      <DataToolbar
+        :key="tab"
+        v-model:search="queries[tab]"
+        :count="tab === 'follow' ? missing.length : tab === 'leave' ? leaveRows.length : eventRows.length"
+        :disabled="busy"
+        placeholder="搜尋學生姓名"
+      >
+        <label v-if="tab === 'follow'" class="row">
+          <input type="checkbox" v-model="onlyPending" :disabled="busy" />只看待跟進
+        </label>
+        <template #actions>
+          <button class="btn" :disabled="busy" @click="reload"><RefreshCw />重新整理</button>
+        </template>
+      </DataToolbar>
+
+      <DataTableCard
+        v-if="tab === 'follow'"
+        :empty="!missing.length"
+        sticky-first-col
+        :class="{ changing: loadingWeek }"
+      >
+        <template #header
+          ><h3>本週缺勤　{{ data.stats.missing }} 筆待跟進</h3></template
+        >
+        <template #empty>
+          <EmptyState
+            :icon="UserMinus"
+            title="沒有符合條件的缺勤紀錄"
+            description="可切換週次或調整篩選條件。"
+          />
+        </template>
+        <table class="records" aria-label="缺勤跟進">
+          <thead>
+            <tr>
+              <th>學生</th>
+              <th>缺勤課次及備註</th>
+              <th>跟進狀態</th>
+              <th>跟進結果</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in missing" :key="followKey(r)">
+              <td>
+                <strong>{{ r.student }}</strong>
+              </td>
+              <td>
+                <button class="link" :disabled="busy" @click="emit('lesson', r.lesson_id)">
+                  {{ label(r.lesson_id) }}
+                </button>
+                <small v-if="r.note">點名備註　{{ r.note }}</small>
+              </td>
+              <td>
+                <span class="pill" :class="r.result ? 'approved' : 'submitted'">{{
+                  r.result ? '已處理' : '待跟進'
+                }}</span>
+              </td>
+              <td>
+                <p v-if="r.result">{{ r.by_user }}　{{ r.result }}</p>
+                <form v-else-if="staff" class="row response" @submit.prevent="follow(r)">
+                  <input
+                    class="grow"
+                    required
+                    v-model="followText[followKey(r)]"
+                    :aria-label="r.student + '跟進結果'"
+                    maxlength="500"
+                    placeholder="聯絡情況及跟進結果"
+                    :disabled="busy"
+                  />
+                  <button class="btn primary" :disabled="busy">完成跟進</button>
+                </form>
+                <span v-else>—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </DataTableCard>
+
+      <template v-else-if="tab === 'leave'">
+        <form class="board block" v-if="staff" @submit.prevent="addLeave">
+          <h3>登記請假</h3>
+          <div class="row formfields">
+            <label
+              >學生<select v-model="lease.student" required>
+                <option value="" disabled>選擇學生</option>
+                <option v-for="s in data.students" :key="s">{{ s }}</option>
+              </select></label
             >
-          </p>
-          <div v-if="academic && r.status === 'requested'" class="row">
-            <input
-              class="grow"
-              v-model="reply[r.id]"
-              maxlength="500"
-              :aria-label="r.student + '審批意見'"
-              placeholder="審批意見，駁回時必填"
+            <label>開始<input type="datetime-local" v-model="lease.starts" required /></label>
+            <label>預計返校<input type="datetime-local" v-model="lease.ends" required /></label>
+            <label class="grow"
+              >請假事由<input required v-model="lease.reason" maxlength="500" placeholder="請填寫簡要事由"
+            /></label>
+            <button class="btn primary" :disabled="busy">提交假單</button>
+          </div>
+        </form>
+        <DataTableCard :empty="!leaveRows.length" sticky-first-col :class="{ changing: loadingWeek }">
+          <template #header><h3>本週假單及逾期未結事項</h3></template>
+          <template #empty>
+            <EmptyState
+              :icon="NotebookPen"
+              title="沒有符合條件的假單"
+              description="可切換週次或調整篩選條件。"
             />
-            <button class="btn" :disabled="busy || !reply[r.id]?.trim()" @click="decide(r, 'reject')">
-              駁回
-            </button>
-            <button class="btn primary" :disabled="busy" @click="decide(r, 'approve')">核准請假</button>
-          </div>
-          <div class="row formfields" v-if="staff && r.status === 'approved'">
-            <label>實際返校<input type="datetime-local" v-model="returns[r.id]" /></label>
-            <button class="btn" :disabled="busy || !returns[r.id]" @click="decide(r, 'return')">
-              確認銷假
-            </button>
-          </div>
-        </div>
-      </div>
-    </template>
+          </template>
+          <table class="records" aria-label="請假和銷假紀錄">
+            <thead>
+              <tr>
+                <th>學生</th>
+                <th>請假時段</th>
+                <th>事由與審批紀錄</th>
+                <th>狀態</th>
+                <th v-if="staff">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in leaveRows" :key="r.id">
+                <td>
+                  <strong>{{ r.student }}</strong>
+                </td>
+                <td class="times">
+                  {{ fmt(r.starts) }}<small>至 {{ fmt(r.ends) }}</small>
+                </td>
+                <td>
+                  {{ r.reason }}
+                  <small>登記人 {{ r.submitted_by }}</small>
+                  <small v-if="r.reviewed_by">審批人 {{ r.reviewed_by }}　{{ r.review_note }}</small>
+                  <small v-if="r.returned_at"
+                    >返校 {{ fmt(r.returned_at) }} · 銷假人 {{ r.returned_by }}</small
+                  >
+                </td>
+                <td>
+                  <span class="pill" :class="r.overdue ? 'absent' : r.status">
+                    {{ r.overdue ? '逾期未銷假' : leaves[r.status] }}
+                  </span>
+                </td>
+                <td v-if="staff">
+                  <div v-if="academic && r.status === 'requested'" class="row response">
+                    <input
+                      class="grow"
+                      v-model="reply[r.id]"
+                      maxlength="500"
+                      :disabled="busy"
+                      :aria-label="r.student + '審批意見'"
+                      placeholder="審批意見，駁回時必填"
+                    />
+                    <button class="btn" :disabled="busy || !reply[r.id]?.trim()" @click="decide(r, 'reject')">
+                      駁回
+                    </button>
+                    <button class="btn primary" :disabled="busy" @click="decide(r, 'approve')">
+                      核准請假
+                    </button>
+                  </div>
+                  <div v-else-if="r.status === 'approved'" class="row response formfields">
+                    <label
+                      >實際返校<input type="datetime-local" v-model="returns[r.id]" :disabled="busy"
+                    /></label>
+                    <button class="btn" :disabled="busy || !returns[r.id]" @click="decide(r, 'return')">
+                      確認銷假
+                    </button>
+                  </div>
+                  <span v-else>—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </DataTableCard>
+      </template>
 
-    <template v-else-if="tab === 'campus'">
-      <form class="board block" v-if="staff" @submit.prevent="addEvent">
-        <h3>登記到離校</h3>
-        <div class="row formfields">
-          <label
-            >學生<select v-model="campus.student" required>
-              <option value="" disabled>選擇學生</option>
-              <option v-for="s in data.students" :key="s">{{ s }}</option>
-            </select></label
-          >
-          <label
-            >類型<select v-model="campus.direction">
-              <option value="in">到校</option>
-              <option value="out">離校</option>
-            </select></label
-          >
-          <label>日期及時間<input type="datetime-local" required v-model="campus.stamp" /></label>
-          <button class="btn" type="button" @click="campus.stamp = now()">現在</button>
-          <label class="grow">備註<input v-model="campus.note" maxlength="250" placeholder="選填" /></label>
-          <button class="btn primary" :disabled="busy">確認登記</button>
-        </div>
-      </form>
-      <div class="board block">
-        <h3>本週到離校紀錄　{{ data.events.length }} 筆</h3>
-        <div class="empty" v-if="!data.events.length">暫無到離校紀錄。</div>
-        <div class="entry" v-for="r in data.events" :key="r.id">
-          <div class="row">
-            <strong>{{ r.student }}</strong
-            ><span class="pill" :class="{ approved: r.direction === 'in' }">{{
-              r.direction === 'in' ? '到校' : '離校'
-            }}</span>
-            {{ fmt(r.stamp) }}<span class="muted">登記人 {{ r.by_user }}</span>
+      <template v-else-if="tab === 'campus'">
+        <form class="board block" v-if="staff" @submit.prevent="addEvent">
+          <h3>登記到離校</h3>
+          <div class="row formfields">
+            <label
+              >學生<select v-model="campus.student" required>
+                <option value="" disabled>選擇學生</option>
+                <option v-for="s in data.students" :key="s">{{ s }}</option>
+              </select></label
+            >
+            <label
+              >類型<select v-model="campus.direction">
+                <option value="in">到校</option>
+                <option value="out">離校</option>
+              </select></label
+            >
+            <label>日期及時間<input type="datetime-local" required v-model="campus.stamp" /></label>
+            <button class="btn" type="button" @click="campus.stamp = now()">現在</button>
+            <label class="grow">備註<input v-model="campus.note" maxlength="250" placeholder="選填" /></label>
+            <button class="btn primary" :disabled="busy">確認登記</button>
           </div>
-          <p v-if="r.note">{{ r.note }}</p>
-        </div>
-      </div>
+        </form>
+        <DataTableCard :empty="!eventRows.length" sticky-first-col :class="{ changing: loadingWeek }">
+          <template #header><h3>本週到離校紀錄</h3></template>
+          <template #empty>
+            <EmptyState
+              :icon="LogIn"
+              title="沒有符合條件的到離校紀錄"
+              description="可切換週次或調整篩選條件。"
+            />
+          </template>
+          <table class="records" aria-label="到校和離校紀錄">
+            <thead>
+              <tr>
+                <th>學生</th>
+                <th>類型</th>
+                <th>日期及時間</th>
+                <th>登記人</th>
+                <th>備註</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in eventRows" :key="r.id">
+                <td>
+                  <strong>{{ r.student }}</strong>
+                </td>
+                <td>
+                  <span class="pill" :class="{ approved: r.direction === 'in' }">{{
+                    r.direction === 'in' ? '到校' : '離校'
+                  }}</span>
+                </td>
+                <td class="times">{{ fmt(r.stamp) }}</td>
+                <td>{{ r.by_user }}</td>
+                <td>{{ r.note || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </DataTableCard>
+      </template>
     </template>
-  </section>
+  </PageTemplate>
 </template>
 
 <style scoped>
-.att {
+.roll-detail {
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.att > * {
-  min-width: 0;
-}
-.att.changing > .board:not(.empty) {
+.changing {
   opacity: 0.65;
   pointer-events: none;
 }
@@ -723,8 +910,7 @@ onBeforeUnmount(() => {
   gap: 14px;
 }
 .att .row,
-.att .bar,
-.att .tabs {
+.att .bar {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -733,38 +919,10 @@ onBeforeUnmount(() => {
 .att .bar {
   justify-content: space-between;
 }
-.att .tabs {
-  gap: 2px;
-  height: auto;
-  padding: 4px;
-  background: var(--bg-subtle);
-  border-radius: var(--radius-md);
-}
-.att .tabs button {
-  min-height: 35px;
-}
-.att .count {
-  border-radius: var(--radius-md);
-  background: var(--danger);
-  color: var(--bg-surface);
-  padding: 0 6px;
-  font-size: 12px;
-}
 .att .muted {
-  color: var(--text-muted);
   font-weight: 400;
   font-size: 13px;
-}
-.att .empty {
-  text-align: center;
-  padding: 36px 12px;
-  color: var(--text-muted);
-}
-.att .notice {
-  border-radius: var(--radius-sm);
-  color: var(--warning);
-  padding: 11px 14px;
-  background: var(--warning-bg);
+  margin: 0;
 }
 .att label:not(.row) {
   display: grid;
@@ -809,80 +967,37 @@ onBeforeUnmount(() => {
 .att .actions {
   justify-content: flex-end;
 }
-.att .metrics {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  padding: 18px 0;
-  row-gap: 16px;
-}
-.att .metrics div {
-  padding: 0 16px;
-  border-right: 1px solid var(--border-subtle);
-  color: var(--text-muted);
-  font-size: 13px;
-}
-.att .metrics div:last-child {
-  border-right: none;
-}
-.att .metrics strong {
-  display: block;
-  color: var(--text-primary);
-  font-size: 22px;
-  font-variant-numeric: tabular-nums;
-}
-.att .metrics div:nth-child(5) strong {
-  color: var(--danger);
-}
-.att .pupils {
-  padding: 12px 20px;
-}
 .att summary {
+  padding: 13px 18px;
   cursor: pointer;
   font-weight: 600;
+  display: list-item;
+  list-style-position: inside;
 }
-.att .pupils .bar {
-  margin: 13px 0;
+.att .pupils[open] > * + * {
+  margin-top: 12px;
 }
-.att .pupilrow {
-  display: grid;
-  grid-template-columns: 1.5fr repeat(7, 1fr);
-  gap: 5px;
-  padding: 10px 0;
-  color: var(--text-secondary);
-  border-top: 1px solid var(--border-subtle);
-  font-size: 13px;
-}
-.att .pupilrow .warn {
+.att .warn {
   color: var(--danger);
   font-weight: 600;
 }
-.att .filters input {
-  width: 235px;
+.att .lessons tbody tr {
+  cursor: pointer;
 }
-.att .lesson {
-  display: grid;
-  grid-template-columns: minmax(152px, 1fr) minmax(120px, 1fr) minmax(95px, auto) 77px 20px;
-  gap: 10px;
-  width: 100%;
-  text-align: left;
-  white-space: normal;
-  justify-items: start;
-  padding: 13px 6px;
-  margin-bottom: -14px;
-  border-top: 1px solid var(--border-subtle);
-}
-.att .lesson:last-child {
-  margin-bottom: 0;
-}
-.att .lesson:hover {
-  background: var(--bg-subtle);
-}
-.att .lesson small {
+.att .records small {
   display: block;
   color: var(--text-muted);
   font-size: 13px;
 }
+.att .records th,
+.att .times {
+  white-space: nowrap;
+}
+.att .response {
+  min-width: 226px;
+}
 .att .pill {
+  white-space: nowrap;
   display: inline-block;
   font-size: 13px;
   font-weight: 500;
@@ -907,12 +1022,6 @@ onBeforeUnmount(() => {
 .att .rejected {
   background-color: var(--danger-bg);
   color: var(--danger);
-}
-.att .entry {
-  display: grid;
-  gap: 9px;
-  padding-top: 13px;
-  border-top: 1px solid var(--border-subtle);
 }
 .att .link {
   color: var(--brand);
@@ -1007,25 +1116,6 @@ onBeforeUnmount(() => {
 .att .review-note {
   flex-basis: 100%;
 }
-@media (max-width: 980px) {
-  .att .pupilrow {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .att .metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .att .lesson {
-    grid-template-columns: 1.2fr 1fr;
-    gap: 6px;
-  }
-  .att .lesson svg {
-    display: none;
-  }
-  .att .lesson > :nth-child(even) {
-    justify-self: end;
-    text-align: right;
-  }
-}
 @media (max-width: 740px) {
   .att .rollline {
     grid-template-columns: minmax(0, 1fr);
@@ -1040,9 +1130,6 @@ onBeforeUnmount(() => {
   }
 }
 @media (max-width: 620px) {
-  .att {
-    gap: 12px;
-  }
   .att .block {
     padding: 14px;
   }
@@ -1050,29 +1137,6 @@ onBeforeUnmount(() => {
   .att .bar {
     gap: 7px;
   }
-  .att .bar > .tabs {
-    width: 100%;
-  }
-  .att .tabs button {
-    padding: 0 7px;
-    flex: 1 1 45%;
-    min-height: 39px;
-  }
-  .att .btn {
-    min-height: 40px;
-    padding: 0 10px;
-  }
-  .att .metrics div {
-    padding: 0 9px;
-    font-size: 12px;
-  }
-  .att .metrics strong {
-    font-size: 19px;
-  }
-  .att .filters input {
-    width: 100%;
-  }
-  .att .filters select,
   .att .formfields label {
     flex: auto;
   }
@@ -1089,13 +1153,6 @@ onBeforeUnmount(() => {
   }
   .att .sticky-bar .btn {
     flex: 1;
-  }
-  .att .lesson {
-    padding: 11px 0;
-    font-size: 13px;
-  }
-  .att .lesson small {
-    font-size: 12px;
   }
   .att .formfields label.grow {
     flex-basis: 100%;

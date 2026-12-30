@@ -1,9 +1,9 @@
 <script setup>
 import { ref, computed } from 'vue';
 import { ClipboardCheck, Trash2, ArrowRightLeft, Pencil } from 'lucide-vue-next';
-import { add, mon, time, dateName } from '../utils/date.js';
-import { kinds, types, subjectClass, names } from '../utils/schedule.js';
-import BaseDialog from './BaseDialog.vue';
+import { add, mon, time, dateName } from '../../utils/date.js';
+import { kinds, types, subjectClass, names } from '../../utils/schedule.js';
+import BaseDialog from '../../components/layout/BaseDialog.vue';
 const props = defineProps({
   request: Object,
   route: Object,
@@ -222,9 +222,6 @@ async function save() {
   } catch (e) {
     err.value = e.message;
     conflicts.value = e.conflicts || [];
-    requestAnimationFrame(() =>
-      document.querySelector('.dialog .error')?.scrollIntoView({ block: 'nearest' }),
-    );
   } finally {
     saving.value = false;
   }
@@ -274,6 +271,7 @@ defineExpose({ changedView: () => !saving.value });
     :key="modal"
     :title="title"
     :busy="saving"
+    :error="err"
     @close="close"
     @submit="(modal !== 'detail' || confirm) && save()"
   >
@@ -350,7 +348,7 @@ defineExpose({ changedView: () => !saving.value });
       <div class="info" v-if="f.origin_id">
         從「{{ f.baseTitle }}」轉出。學生會在相同時段改上新課，原班其他人保持不變。
       </div>
-      <div class="pair" v-if="modal === 'edit'">
+      <div class="form-grid-2" v-if="modal === 'edit'">
         <label
           >科目<input
             required
@@ -376,7 +374,7 @@ defineExpose({ changedView: () => !saving.value });
           max="2098-12-31"
           :disabled="!!f.origin_id"
       /></label>
-      <div class="pair">
+      <div class="form-grid-2">
         <label>開始時間<input type="time" v-model="f.start" required :disabled="!!f.origin_id" /></label
         ><label>結束時間<input type="time" v-model="f.end" required :disabled="!!f.origin_id" /></label>
       </div>
@@ -388,7 +386,7 @@ defineExpose({ changedView: () => !saving.value });
           @change="fillGroup"
           maxlength="120"
       /></label>
-      <div class="pair">
+      <div class="form-grid-2">
         <label
           >教師<input
             v-model.trim="f.teacher"
@@ -475,13 +473,12 @@ defineExpose({ changedView: () => !saving.value });
         未勾選時，學生依原班名單上課。遇到任何衝突都會撤回整週複製，不會覆蓋既有課表。
       </div></template
     >
-    <div class="error" role="alert" v-if="err">
-      {{ err }}
+    <template #error>
       <div v-for="c in conflicts.slice(0, 4)">
         {{ c.type }} · {{ c.resource }}　{{ c.date }} {{ time(c) }} {{ c.subject }}
       </div>
       <div v-if="conflicts.length > 4">另有 {{ conflicts.length - 4 }} 項衝突。</div>
-    </div>
+    </template>
     <template #footer>
       <button v-if="modal === 'detail' && !canPlan" type="button" class="btn" @click="close">關閉</button>
       <template v-else-if="modal === 'detail' && !confirm">

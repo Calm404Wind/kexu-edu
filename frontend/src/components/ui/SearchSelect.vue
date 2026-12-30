@@ -1,7 +1,12 @@
 <script setup>
 import { ref, computed, watch, nextTick, useId } from 'vue';
-import { ChevronDown, Search } from 'lucide-vue-next';
-const props = defineProps({ options: { type: Array, required: true }, modelValue: String, label: String });
+import { ChevronDown, Search, ChevronLeft, ChevronRight } from 'lucide-vue-next';
+const props = defineProps({
+  options: { type: Array, required: true },
+  modelValue: String,
+  label: String,
+  disabled: Boolean,
+});
 const emit = defineEmits(['update:modelValue']);
 const id = useId(),
   field = ref(null),
@@ -9,6 +14,7 @@ const id = useId(),
 const open = ref(false),
   text = ref(''),
   active = ref(-1);
+const pos = computed(() => props.options.indexOf(props.modelValue));
 const results = computed(() => {
   const filter = text.value.trim().toLocaleLowerCase();
   return filter ? props.options.filter((n) => n.toLocaleLowerCase().includes(filter)) : props.options;
@@ -61,52 +67,74 @@ function key(e) {
 watch(() => props.modelValue, close);
 </script>
 <template>
-  <div class="searchselect">
-    <Search class="glass" aria-hidden="true" />
-    <input
-      ref="field"
-      role="combobox"
-      type="text"
-      autocomplete="off"
-      :aria-label="label"
-      aria-autocomplete="list"
-      :aria-expanded="open"
-      :aria-controls="id"
-      :aria-activedescendant="open && active >= 0 ? id + '-' + active : undefined"
-      :disabled="!options.length"
-      :placeholder="open ? modelValue || '輸入關鍵字' : '尚無資料'"
-      :value="open ? text : modelValue"
-      :title="modelValue"
-      @focus="show"
-      @click="show"
-      @blur="close"
-      @keydown="key"
-      @input="input"
-    />
-    <ChevronDown class="chevron" aria-hidden="true" />
-    <div
-      ref="panel"
-      v-show="open"
-      class="options"
-      role="listbox"
-      :aria-label="label"
-      :id="id"
-      @mousedown.prevent
+  <div class="pick-resource">
+    <button
+      type="button"
+      class="btn"
+      :title="'上一個' + label"
+      :aria-label="'上一個' + label"
+      :disabled="disabled || pos <= 0"
+      @click="emit('update:modelValue', options[pos - 1])"
     >
+      <ChevronLeft />
+    </button>
+    <div class="searchselect">
+      <Search class="glass" aria-hidden="true" />
+      <input
+        ref="field"
+        role="combobox"
+        type="text"
+        autocomplete="off"
+        :aria-label="'選擇' + label"
+        aria-autocomplete="list"
+        :aria-expanded="open"
+        :aria-controls="id"
+        :aria-activedescendant="open && active >= 0 ? id + '-' + active : undefined"
+        :disabled="disabled || !options.length"
+        :placeholder="open ? modelValue || '輸入關鍵字' : '尚無資料'"
+        :value="open ? text : modelValue"
+        :title="modelValue"
+        @focus="show"
+        @click="show"
+        @blur="close"
+        @keydown="key"
+        @input="input"
+      />
+      <ChevronDown class="chevron" aria-hidden="true" />
       <div
-        role="option"
-        v-for="(n, i) in results"
-        :key="n"
-        :id="id + '-' + i"
-        :aria-selected="n === modelValue"
-        :class="{ active: i === active }"
-        @mouseenter="active = i"
-        @click="select(n)"
+        ref="panel"
+        v-show="open"
+        class="options"
+        role="listbox"
+        :aria-label="label"
+        :id="id"
+        @mousedown.prevent
       >
-        {{ n }}
+        <div
+          role="option"
+          v-for="(n, i) in results"
+          :key="n"
+          :id="id + '-' + i"
+          :aria-selected="n === modelValue"
+          :class="{ active: i === active }"
+          @mouseenter="active = i"
+          @click="select(n)"
+        >
+          {{ n }}
+        </div>
+        <div v-if="!results.length" role="status" class="no-options">沒有相符的資料</div>
       </div>
-      <div v-if="!results.length" role="status" class="no-options">沒有相符的資料</div>
     </div>
+    <button
+      type="button"
+      class="btn"
+      :title="'下一個' + label"
+      :aria-label="'下一個' + label"
+      :disabled="disabled || pos < 0 || pos >= options.length - 1"
+      @click="emit('update:modelValue', options[pos + 1])"
+    >
+      <ChevronRight />
+    </button>
   </div>
 </template>
 <style scoped>
