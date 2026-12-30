@@ -1,9 +1,11 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue';
-import { Check, Eraser, PenLine, Undo2 } from 'lucide-vue-next';
+import { Check, Eraser, PenLine, RotateCcw, RotateCw, Undo2 } from 'lucide-vue-next';
+import { fitInk, inkPoint } from '../../utils/signature.js';
 
 const props = defineProps({ busy: Boolean, submitLabel: { type: String, default: '確認簽名' } });
 const emit = defineEmits(['confirm']);
+const oriented = defineModel('oriented', { type: Boolean, default: false });
 const canvas = ref(null);
 const count = ref(0);
 const drawing = ref(false);
@@ -11,9 +13,9 @@ const message = ref('');
 const strokes = [];
 let observer,
   pointer = null,
+  inkScale = 1,
   pointCount = 0;
 
-// Keep coordinates in drawing pixels, with the same scale on both axes when the screen rotates.
 function resize() {
   const el = canvas.value;
   if (!el?.clientWidth || !el.clientHeight) return;
@@ -21,13 +23,7 @@ function resize() {
   const width = Math.max(100, Math.round(scale * el.clientWidth));
   const height = Math.max(100, Math.round(scale * el.clientHeight));
   if (width === el.width && height === el.height) return;
-  const ratio = Math.min(width / el.width, height / el.height);
-  for (const line of strokes) {
-    for (const point of line) {
-      point[0] = (point[0] - el.width / 2) * ratio + width / 2;
-      point[1] = (point[1] - el.height / 2) * ratio + height / 2;
-    }
-  }
+  inkScale = fitInk(strokes, el, width, height, inkScale);
   el.width = width;
   el.height = height;
   redraw();
@@ -54,6 +50,7 @@ function begin(e) {
     return;
   }
   resize();
+  if (!strokes.length) inkScale = Math.min(canvas.value.width, canvas.value.height);
   canvas.value.setPointerCapture(e.pointerId);
   pointer = e.pointerId;
   drawing.value = true;
@@ -65,11 +62,11 @@ function move(e) {
   if (e.pointerId !== pointer) return;
   const el = canvas.value;
   const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return;
   const line = strokes.at(-1);
   const events = e.getCoalescedEvents?.();
   for (const point of events?.length ? events : [e]) {
-    const x = Math.max(0, Math.min(el.width, ((point.clientX - r.left) / r.width) * el.width));
-    const y = Math.max(0, Math.min(el.height, ((point.clientY - r.top) / r.height) * el.height));
+    const [x, y] = inkPoint(point, r, el, oriented.value);
     const prev = line.at(-1);
     if (prev && Math.hypot(x - prev[0], y - prev[1]) < 1.5) continue;
     if (pointCount >= 12000) {
@@ -128,6 +125,15 @@ onBeforeUnmount(() => observer?.disconnect());
       <div v-if="!count" class="placeholder"><PenLine />請在這裡手寫姓名</div>
     </div>
     <div class="ink-actions">
+      <button
+        type="button"
+        class="btn ink-flip"
+        :disabled="busy || drawing"
+        :aria-pressed="oriented"
+        @click="oriented = !oriented"
+      >
+        <RotateCcw v-if="oriented" /><RotateCw v-else />{{ oriented ? '回到直向' : '橫向簽名' }}
+      </button>
       <button type="button" class="btn" :disabled="busy || drawing || !count" @click="undo(false)">
         <Undo2 />退一筆
       </button>
@@ -168,7 +174,7 @@ canvas {
   position: relative;
   display: block;
   width: 100%;
-  height: clamp(185px, 32vw, 370px);
+  height: var(--ink-height, clamp(185px, 32vw, 370px));
   color: var(--text-heading);
   cursor: crosshair;
   touch-action: none;
@@ -196,6 +202,16 @@ canvas {
 .ink-actions .primary {
   margin-left: auto;
 }
+.ink-actions .ink-flip {
+  color: var(--brand);
+  background: var(--brand-bg);
+  border-color: var(--brand-border);
+}
+@media (orientation: landscape) {
+  .ink-flip {
+    display: none;
+  }
+}
 @media (max-width: 500px) {
   .ink-actions .btn {
     padding-inline: 7px;
@@ -204,9 +220,13 @@ canvas {
     display: none;
   }
 }
-@media (max-height: 520px) and (orientation: landscape) {
-  canvas {
-    height: clamp(130px, 42dvh, 216px);
+@media (max-width: 370px) {
+  .ink-actions {
+    gap: 4px;
+  }
+  .ink-actions .btn {
+    font-size: 12px;
+    padding-inline: 5px;
   }
 }
 </style>

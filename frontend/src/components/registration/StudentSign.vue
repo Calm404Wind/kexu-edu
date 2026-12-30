@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { CheckCircle2, LockKeyhole, RefreshCw } from 'lucide-vue-next';
 import BaseDialog from '../layout/BaseDialog.vue';
-import SignaturePad from './SignaturePad.vue';
+import SignatureDialog from './SignatureDialog.vue';
 
 const props = defineProps({ api: { type: Function, required: true } });
 const emit = defineEmits(['unlock', 'logout']);
@@ -51,7 +51,8 @@ async function refresh() {
       choose();
       notice.value = '名單已更新，請核對簽到狀態。';
     }
-    if (!selected.value && data.students.length === 1 && !data.students[0].signed_at)
+    // Auto-open once. Polling must not reopen a pad that the student has closed.
+    if (changed && data.students.length === 1 && !data.students[0].signed_at)
       choose(data.students[0].student);
   } catch (e) {
     if (version === readVersion) refreshError.value = e.message || '暫時無法更新名單。';
@@ -137,22 +138,26 @@ onBeforeUnmount(() => {
         </div>
         <strong class="count">已簽 {{ signed }} / {{ students.length }}</strong>
       </div>
-      <div v-if="current" class="body">
-        <div class="line">
-          <h2>{{ current.student }} {{ current.real_name !== current.student ? current.real_name : '' }}</h2>
-          <button v-if="students.length > 1" class="btn" :disabled="saving" @click="choose()">
-            重新選擇
-          </button>
-        </div>
-        <SignaturePad
-          :key="sheet.id + ':' + current.student"
-          :busy="saving"
-          :submit-label="submitError ? '重新提交' : '確認簽到'"
-          @confirm="sign"
-        />
-        <p v-if="submitError" role="alert" class="danger">{{ submitError }}</p>
-      </div>
-      <div v-else class="body">
+      <SignatureDialog
+        v-if="current"
+        :key="sheet.id + ':' + current.student"
+        :title="
+          [current.student, current.real_name !== current.student && current.real_name]
+            .filter(Boolean)
+            .join('　')
+        "
+        :busy="saving"
+        :error="submitError"
+        :submit-label="submitError ? '重新提交' : '確認簽到'"
+        @close="choose()"
+        @confirm="sign"
+      >
+        <span>{{ sheet.subject }} · {{ sheet.date }}</span>
+        <button v-if="students.length > 1" class="text" type="button" :disabled="saving" @click="choose()">
+          重新選擇
+        </button>
+      </SignatureDialog>
+      <div class="body">
         <p v-if="notice" class="success" role="status"><CheckCircle2 /> {{ notice }}</p>
         <h3 v-if="!students.length">本節暫無學生，請老師核對名單。</h3>
         <h3 v-else-if="signed === students.length">本節已全員簽到，請交回老師。</h3>
