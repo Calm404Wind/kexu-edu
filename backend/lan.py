@@ -116,6 +116,8 @@ def check_local():
     health = local_json("/api/health")
     if health.get("app") != "edu-local" or health.get("status") != "ok":
         raise ValueError("8790 上的本機服務不符，請核對。")
+    if health.get("registration") != 1:
+        raise ValueError("本機服務版本不符，請先停止舊服務再用 School.cmd 重新啟動。")
     state = local_json("/api/auth/me")
     if state.get("school") is not True:
         raise ValueError("請先在主機停止試排站，再用 School.cmd 開啟正式校務庫。")

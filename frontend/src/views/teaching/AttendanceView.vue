@@ -22,6 +22,7 @@ import DataToolbar from '../../components/layout/DataToolbar.vue';
 import DataTableCard from '../../components/layout/DataTableCard.vue';
 import EmptyState from '../../components/layout/EmptyState.vue';
 import WeekPicker from '../../components/ui/WeekPicker.vue';
+import RegistrationPanel from '../../components/registration/RegistrationPanel.vue';
 
 const props = defineProps({
   api: Function,
@@ -32,7 +33,7 @@ const props = defineProps({
   lessonId: Number,
   routeTab: String,
 });
-const emit = defineEmits(['refresh', 'tab', 'week', 'lesson']);
+const emit = defineEmits(['refresh', 'tab', 'week', 'lesson', 'signing']);
 const academic = computed(() => ['admin', 'academic'].includes(props.user.role));
 const staff = computed(() => academic.value || props.user.role === 'mentor');
 const teacher = computed(() => props.user.role === 'teacher');
@@ -68,7 +69,12 @@ const description = computed(() => {
 const loadingWeek = ref(false),
   loadingLesson = ref(false),
   saving = ref(false);
-const busy = computed(() => loadingWeek.value || loadingLesson.value || saving.value);
+const working = ref(false);
+const registration = ref(null);
+const registrationPanel = ref(null);
+const showRegistration = computed(() => teacher.value || academic.value);
+const inkByStudent = computed(() => new Map(registration.value?.students.map((s) => [s.student, s]) || []));
+const busy = computed(() => loadingWeek.value || loadingLesson.value || saving.value || working.value);
 const error = ref('');
 const data = ref(null),
   detail = ref(null);
@@ -112,7 +118,8 @@ const records = computed(
 );
 const editable = computed(
   () =>
-    (teacher.value || academic.value) && (!detail.value?.record || detail.value.record.status === 'draft'),
+    (teacher.value || (academic.value && registration.value?.mandatory === false)) &&
+    (!detail.value?.record || detail.value.record.status === 'draft'),
 );
 const missing = computed(
   () =>
@@ -157,6 +164,23 @@ const explanationNeeded = computed(() =>
   marks.value.some((row) => row.approved_leave && row.status !== 'leave' && !row.note.trim()),
 );
 const submitHint = computed(() => {
+  if (showRegistration.value && !registration.value) return '請先更新課程登記';
+  if (registration.value?.mandatory) {
+    if (!teacher.value) return '由任課教師提交課程登記';
+    if (!registration.value.teacher_signed_at) return '請先完成教師簽名';
+    if (
+      registration.value.photo_required &&
+      !registration.value.photo_at &&
+      !registration.value.photo_exception
+    )
+      return '請使用一體機拍照，或登記設備異常';
+    for (const row of marks.value) {
+      const signed = inkByStudent.value.get(row.student)?.signed_at;
+      if (!signed && ['present', 'late', 'early'].includes(row.status)) return row.student + ' 尚未簽名';
+      if (signed && ['absent', 'leave'].includes(row.status) && !row.note.trim())
+        return row.student + ' 已簽名，請說明出勤差異或撤回誤簽';
+    }
+  }
   if (!duration.value) return '請核對實授時間';
   if (unconfirmedLeave.value) return '請修正未獲批假的請假紀錄';
   if (pending.value) return '尚有 ' + pending.value + ' 人待核';
@@ -181,6 +205,7 @@ let weekRead = 0,
 async function readLesson(id) {
   const key = ++lessonRead;
   if (!id || detail.value?.lesson.id !== id) {
+    registration.value = null;
     detail.value = null;
     savedDetail = '';
   }
@@ -230,7 +255,7 @@ function changeWeek(value) {
   if (value && mon(value) !== week.value) emit('week', mon(value));
 }
 function changedView() {
-  if (saving.value) return false;
+  if (saving.value || working.value || registrationPanel.value?.isEditing()) return false;
   return (
     !detail.value ||
     JSON.stringify(detail.value) === savedDetail ||
@@ -250,7 +275,14 @@ function setMark(row, value) {
 }
 function completeRoll() {
   for (const row of marks.value) {
+    if (registration.value?.mandatory && !inkByStudent.value.get(row.student)?.signed_at) continue;
     if (row.status === 'pending') row.status = row.approved_leave ? 'leave' : 'present';
+  }
+}
+function resetSigned(student) {
+  for (const row of marks.value) {
+    if ((!student || row.student === student) && ['present', 'early', 'late'].includes(row.status))
+      row.status = row.approved_leave ? 'leave' : 'pending';
   }
 }
 async function write(path, body, message, after, method = 'POST', targetWeek = week.value) {
@@ -283,6 +315,7 @@ function save(action) {
     action,
     version: d.record?.version || 0,
     lesson_version: d.lesson.version,
+    registration_version: registration.value?.version,
     start: d.start,
     end: d.end,
     progress: d.progress,
@@ -411,6 +444,21 @@ onBeforeUnmount(() => {
     />
 
     <section v-else-if="detail" class="roll-detail">
+      <RegistrationPanel
+        v-if="showRegistration"
+        :key="detail.lesson.id + ':' + detail.lesson.version + ':' + (detail.record?.version || 0)"
+        ref="registrationPanel"
+        :api="api"
+        :teacher="teacher"
+        :detail="detail"
+        :editable="editable"
+        :busy="busy"
+        :toast="toast"
+        @state="registration = $event"
+        @signing="emit('signing')"
+        @working="working = $event"
+        @revoke="resetSigned"
+      />
       <div class="board block">
         <div class="bar">
           <h2>實授紀錄</h2>
@@ -448,8 +496,13 @@ onBeforeUnmount(() => {
           <h3>
             學生點名　<span class="muted">已點 {{ marks.length - pending }} / {{ marks.length }}</span>
           </h3>
-          <button class="btn" v-if="editable && pending" :disabled="busy" @click="completeRoll">
-            其餘出席，保留已批假
+          <button
+            class="btn"
+            v-if="editable && pending && registration"
+            :disabled="busy || (registration.mandatory && !registration.teacher_signed_at)"
+            @click="completeRoll"
+          >
+            {{ registration.mandatory ? '確認已簽者出席，保留已批假' : '其餘出席，保留已批假' }}
           </button>
         </div>
         <p class="notice" v-if="!marks.length || !detail.lesson.teacher">
@@ -458,6 +511,25 @@ onBeforeUnmount(() => {
         <div v-for="row in marks" :key="row.student" class="rollline">
           <div class="pupil">
             <strong>{{ row.student }}</strong>
+            <span
+              v-if="
+                inkByStudent.get(row.student)?.real_name &&
+                inkByStudent.get(row.student).real_name !== row.student
+              "
+            >
+              {{ inkByStudent.get(row.student).real_name }}
+            </span>
+            <span
+              v-if="registration?.teacher_signed_at"
+              class="pill"
+              :class="inkByStudent.get(row.student)?.signed_at ? 'approved' : 'pending'"
+            >
+              {{
+                inkByStudent.get(row.student)?.signed_at
+                  ? '已簽 ' + inkByStudent.get(row.student).signed_at.slice(11, 16)
+                  : '未簽'
+              }}
+            </span>
             <span v-if="row.status === 'pending'" class="pill pending">待核</span>
             <span v-if="row.approved_leave" class="pill approved">已批假</span>
             <button
@@ -521,7 +593,9 @@ onBeforeUnmount(() => {
         <input
           v-model="detail.note"
           class="grow"
-          placeholder="覆核意見，退回時必填"
+          :placeholder="
+            registration?.photo_exception ? '本節有拍照異常，請填寫核實結果' : '覆核意見，退回時必填'
+          "
           aria-label="覆核意見"
           maxlength="500"
           :disabled="busy"
@@ -530,7 +604,13 @@ onBeforeUnmount(() => {
           <button class="btn" :disabled="busy || !detail.note.trim()" @click="review('return')">
             退回修改
           </button>
-          <button class="btn primary" :disabled="busy" @click="review('approve')">核准並鎖定</button>
+          <button
+            class="btn primary"
+            :disabled="busy || !registration || (!!registration.photo_exception && !detail.note.trim())"
+            @click="review('approve')"
+          >
+            核准並鎖定
+          </button>
         </div>
       </div>
     </section>

@@ -37,7 +37,7 @@ async function submit() {
           <small>{{ official ? '正式校務庫' : '試排資料庫' }}</small>
         </div>
         <div class="big">校內教務工作台</div>
-        <div class="slogan">{{ lan ? '校內網絡 · HTTPS' : '本機工作站' }}　/　V1.5</div>
+        <div class="slogan">{{ lan ? '校內網絡 · HTTPS' : '本機工作站' }}　/　V1.6</div>
         <div class="art" aria-hidden="true">
           <div class="tile"><CalendarDays />每週課表</div>
           <div class="grid"><b v-for="i in 25" :key="i"></b></div>

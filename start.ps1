@@ -55,7 +55,7 @@ try {
     $running = Test-EduLocalApi
     if ($running) {
         $current = Invoke-RestMethod -Uri "$url/api/health" -TimeoutSec 4 -UseBasicParsing
-        if ($null -eq $current.school -or [bool]$current.school -ne $School.IsPresent) {
+        if ($current.registration -ne 1 -or $null -eq $current.school -or [bool]$current.school -ne $School.IsPresent) {
             throw '目前已開啟另一資料庫或舊版服務。請先關閉校內 HTTPS，執行 Stop.cmd，再用 Start.cmd（試排）或 School.cmd（正式）啟動。'
         }
     }
@@ -78,7 +78,7 @@ try {
             & uv.exe venv --python 3.12 (Join-Path $homeDir 'venv')
             if ($LASTEXITCODE -ne 0) { throw 'Python 環境初始化失敗。' }
         }
-        & $python -c "import importlib.util as u, sys; sys.exit(int(not all(u.find_spec(k) for k in ['fastapi','uvicorn','psycopg','openpyxl','cryptography','pwdlib','argon2','defusedxml'])))"
+        & $python -c "import importlib.util as u, sys; sys.exit(int(not all(u.find_spec(k) for k in ['fastapi','uvicorn','psycopg','openpyxl','cryptography','pwdlib','argon2','defusedxml','PIL'])))"
         if ($LASTEXITCODE -ne 0) {
             & uv.exe pip install --python $python -r '.\backend\requirements.txt'
             if ($LASTEXITCODE -ne 0) { throw '後端依賴安裝失敗。' }
