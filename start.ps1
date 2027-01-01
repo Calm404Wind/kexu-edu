@@ -78,7 +78,7 @@ try {
             & uv.exe venv --python 3.12 (Join-Path $homeDir 'venv')
             if ($LASTEXITCODE -ne 0) { throw 'Python 環境初始化失敗。' }
         }
-        & $python -c "import importlib.util as u, sys; sys.exit(int(not all(u.find_spec(k) for k in ['fastapi','uvicorn','psycopg','openpyxl','cryptography','pwdlib','argon2','defusedxml','PIL'])))"
+        & $python -c "import importlib.util as u, sys; sys.exit(int(not all(u.find_spec(k) for k in ['fastapi','uvicorn','psycopg','openpyxl','cryptography','pwdlib','argon2','defusedxml','PIL','qrcode'])))"
         if ($LASTEXITCODE -ne 0) {
             & uv.exe pip install --python $python -r '.\backend\requirements.txt'
             if ($LASTEXITCODE -ne 0) { throw '後端依賴安裝失敗。' }

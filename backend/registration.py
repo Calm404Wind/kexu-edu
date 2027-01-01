@@ -61,6 +61,14 @@ def _active(c, lid):
     """, (lid,)).fetchone()
 
 
+def _last_version(c, lid):
+    # An unsigned lesson can have a voided registration. An open teacher pad
+    # must detect a sign-and-void cycle even if the roster did not change.
+    return c.execute(
+        "SELECT coalesce(max(version),0) AS version FROM lesson_registration WHERE lesson_id=%s", (lid,)
+    ).fetchone()["version"]
+
+
 def _teacher():
     u = core.require("teacher")
     if u["role"] != "teacher" or not u.get("teacher"):
@@ -249,15 +257,16 @@ def progress(lid: int):
         row = _active(c, lid)
         if not row:
             required, policy = classroom.photo_policy(c, lesson)
-            row = dict(id=None, lesson_id=lid, lesson_version=lesson["version"], version=0,
+            row = dict(id=None, lesson_id=lid, lesson_version=lesson["version"], version=_last_version(c, lid),
                        teacher_signed_at=None, photo_required=required, photo_policy=policy,
                        photo_at=None, photo_exception="")
         row["students"] = _roster(c, lesson, row["id"])
         row["mandatory"] = bool(row["id"]) or _mandatory(c, lid)
         state = c.execute(
-            "SELECT status FROM teaching_record WHERE lesson_id=%s", (lid,)
+            "SELECT status,version FROM teaching_record WHERE lesson_id=%s", (lid,)
         ).fetchone()
         row["status"] = state["status"] if state else None
+        row["record_version"] = state["version"] if state else 0
         return row
 
 
@@ -292,15 +301,16 @@ def teacher(lid: int, data: dict):
             raise E.ScheduleError("請先設定參課名單。")
         if _active(c, lid):
             raise E.ScheduleError("老師已簽名，請更新進度。", 409)
+        previous = _last_version(c, lid)
+        _check(data.get("version", 0), previous)
         required, policy = classroom.photo_policy(c, l)
         saved = c.execute("""
             INSERT INTO lesson_registration(lesson_id,lesson_version,teacher,opened_by,teacher_ink,
                 photo_required,photo_policy,version)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,
-                   (SELECT coalesce(max(version),0)+1 FROM lesson_registration WHERE lesson_id=%s))
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
             RETURNING id,version,teacher_signed_at
         """, (lid, l["version"], l["teacher"], core.actor()["username"],
-              Jsonb(_ink(data.get("ink"))), required, policy, lid)).fetchone()
+              Jsonb(_ink(data.get("ink"))), required, policy, previous + 1)).fetchone()
         core.audit(c, "教師簽名", f"課次 #{lid} · 登記 #{saved['id']}")
         return saved
 
@@ -309,12 +319,8 @@ def teacher(lid: int, data: dict):
 def lock(lid: int, data: dict, request: Request):
     with core.db() as c:
         core.lock_write(c)
-        l = _lesson(c, lid, write=True)
-        _check(data.get("lesson_version"), l["version"])
-        row = _active(c, lid)
-        if not row:
-            raise E.ScheduleError("請先由老師簽名。", 409)
-        _check(row["lesson_version"], l["version"])
+        row = _registration(c, lid, data)
+        _check(data.get("lesson_version"), row["lesson_version"])
         if not c.execute("""
             UPDATE staff_session SET signing_id=%s WHERE token=%s AND uid=%s AND signing_id IS NULL
                 AND until_at>now() RETURNING uid

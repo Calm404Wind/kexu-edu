@@ -24,6 +24,7 @@ import BaseDialog from '../../components/layout/BaseDialog.vue';
 import { today } from '../../utils/date.js';
 import { downloadCsv } from '../../utils/export.js';
 import { sum, usageSuggestion } from '../../utils/financeMath.js';
+import { useVisibleRefresh } from '../../utils/useVisibleRefresh.js';
 
 const props = defineProps({
   api: Function,
@@ -37,6 +38,8 @@ const props = defineProps({
     validator: (value) => ['tuition', 'payroll', 'ledger'].includes(value),
   },
   routeTab: String,
+  ledgerMonth: String,
+  linkedStudent: String,
 });
 const emit = defineEmits(['tab']);
 const role = props.user.role;
@@ -91,7 +94,8 @@ const states = {
 const kinds = { receipt: '收款', refund: '退款', usage: '消課', pay: '課酬' };
 const currentMonth = today().slice(0, 7);
 const lessonMonth = ref(props.week?.slice(0, 7) || currentMonth);
-const postedMonth = ref(currentMonth);
+const postedMonth = ref(props.ledgerMonth || currentMonth);
+watch(() => props.ledgerMonth, value => { if (value) postedMonth.value = value; });
 const allDates = computed(() => ['accounts', 'refunds'].includes(page.value));
 const month = computed({
   get: () => (page.value === 'ledger' ? postedMonth.value : lessonMonth.value),
@@ -102,7 +106,7 @@ const month = computed({
 const model = ref({}),
   loading = ref(false),
   loadError = ref(''),
-  filter = ref('');
+  filter = ref(props.linkedStudent || '');
 const pending = ref(false);
 const drilldown = ref(null);
 const activeFilters = computed(() => {
@@ -123,21 +127,42 @@ const action = ref(''),
   edited = ref({ qty: false, amount: false });
 const saving = ref(false),
   error = ref('');
+// 校驗訊息屬於剛提交的那組值。修改後保留表單，下一次提交仍由服務端核對。
+watch(form, () => { error.value = ''; }, { deep: true });
 defineExpose({ changedView: () => !saving.value });
+const syncFailed = ref(false);
 let revision = 0;
-async function load() {
+async function load(background = false) {
+  if (!page.value || (background && (loading.value || saving.value || action.value))) return;
   const current = ++revision;
-  loading.value = true;
-  loadError.value = '';
+  if (!background) {
+    loading.value = true;
+    loadError.value = '';
+    syncFailed.value = false;
+  }
   try {
     const data = await props.api('finance/board?month=' + month.value);
-    if (current === revision) model.value = data;
+    // 查詢發出後可能已開啟收款或消課表單，不能替換其參照的合同或餘額。
+    if (current !== revision || (background && (action.value || saving.value))) return;
+    model.value = data;
+    loadError.value = '';
+    syncFailed.value = false;
   } catch (e) {
-    if (current === revision) loadError.value = e.message;
+    if (current !== revision) return;
+    if (background) syncFailed.value = !loadError.value;
+    else loadError.value = e.message;
   } finally {
     if (current === revision) loading.value = false;
   }
 }
+// 同一份月度資料同時包含合同、審批及總帳。跨職務交接期間加快同步。
+useVisibleRefresh(
+  () => load(true),
+  () =>
+    allDates.value && model.value.refunds?.some((r) => ['pending', 'approved'].includes(r.status))
+      ? 6000
+      : 20000,
+);
 // 由網址決定當前分頁。月結明細跳轉時才保留對應的教師或批次篩選。
 function switchPage(key, context = null) {
   if (!tabs.value.includes(key) || saving.value) return;
@@ -324,20 +349,23 @@ function close() {
   if (!saving.value) action.value = '';
 }
 async function submit() {
-  if (saving.value) return;
+  if (saving.value || !action.value) return;
   saving.value = true;
   error.value = '';
   try {
     const result = await props.api('finance/' + action.value, 'POST', form.value);
     props.toast(actions[action.value] + '已完成 · #' + result.id);
-    saving.value = false;
-    close();
-    await load();
   } catch (e) {
-    error.value = e.message;
+    if (!e.conflicts?.some((conflict) => conflict.kind === 'finance_stale')) {
+      error.value = e.message;
+      return;
+    }
+    props.toast(e.message + '本次未儲存，正在更新清單。');
   } finally {
     saving.value = false;
   }
+  close();
+  await load();
 }
 
 const columns = {
@@ -431,6 +459,9 @@ function download() {
     <template #kpis>
       <KpiStrip :items="indicators" />
     </template>
+    <p v-if="syncFailed" class="error" role="status">
+      自動更新未成功，目前顯示上次資料。系統會重試，辦理前請先重新整理。
+    </p>
     <DataTableCard
       :key="page"
       :empty="loading || !!loadError || !rows.length"
@@ -449,7 +480,7 @@ function download() {
             <input v-model="pending" type="checkbox" :disabled="loading" />只看待處理
           </label>
           <template #actions="{ searching }">
-            <button class="btn icon" aria-label="重新整理" title="重新整理" :disabled="loading" @click="load">
+            <button class="btn icon" aria-label="重新整理" title="重新整理" :disabled="loading" @click="load()">
               <RefreshCw />
             </button>
             <button
@@ -464,7 +495,7 @@ function download() {
       </template>
       <template #empty>
         <div v-if="loadError" class="error" role="alert">
-          {{ loadError }} <button class="text" @click="load">重新載入</button>
+          {{ loadError }} <button class="text" @click="load()">重新載入</button>
         </div>
         <EmptyState v-else :icon="WalletCards" v-bind="emptyState" />
       </template>

@@ -10,12 +10,14 @@ const error = ref('');
 const photo = ref('');
 const cameras = ref([]);
 let stream = null,
+  openingTimer,
   generation = 0,
   selected = '';
 
 function stop() {
   // An earlier permission request may resolve even after the panel has closed.
   generation++;
+  clearTimeout(openingTimer);
   stream?.getTracks().forEach((track) => track.stop());
   stream = null;
   if (video.value) video.value.srcObject = null;
@@ -40,6 +42,13 @@ async function start(deviceId = '') {
   }
   const gen = generation;
   state.value = 'opening';
+  // A browser can leave getUserMedia pending indefinitely when its prompt is hidden.
+  openingTimer = setTimeout(() => {
+    if (gen !== generation || state.value !== 'opening') return;
+    stop();
+    error.value =
+      '等候相機逾時。請切到拍照分頁，檢查網址列的相機權限後重試。若內置瀏覽器沒有提示，可用 Edge 或 Chrome 開啟同一課次。';
+  }, 30000);
   const source = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'user' } };
   try {
     const media = await navigator.mediaDevices.getUserMedia({
@@ -60,6 +69,7 @@ async function start(deviceId = '') {
     video.value.srcObject = media;
     await video.value.play();
     if (gen !== generation) return;
+    clearTimeout(openingTimer);
     state.value = 'live';
     // Device enumeration is optional. A blocked device list must not interrupt a live feed.
     if (navigator.mediaDevices.enumerateDevices) {
@@ -126,7 +136,9 @@ onBeforeUnmount(() => {
   <section class="classroom-camera" :aria-busy="busy">
     <video v-show="state === 'live'" ref="video" autoplay muted playsinline aria-label="即時取景" />
     <img v-if="photo" :src="'data:image/jpeg;base64,' + photo" alt="待確認的課堂照片" />
-    <p v-if="state === 'opening'" class="muted" role="status">正在開啟攝影頭，請允許瀏覽器使用相機。</p>
+    <p v-if="state === 'opening'" class="muted" role="status">
+      正在開啟攝影頭，請在此分頁的相機提示選擇本次允許。若看不到提示，請檢查網址列的相機圖示。
+    </p>
     <p v-if="error" class="notice" role="alert">{{ error }}</p>
     <div class="camera-actions">
       <template v-if="state === 'live'">

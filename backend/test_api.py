@@ -50,7 +50,7 @@ async def client(monkeypatch):
                 )
 
             monkeypatch.setenv("EDU_DAILY","0")
-            for mod in (main,main.core,main.grades,main.finance,main.attendance):
+            for mod in (main,main.core,main.grades,main.finance,main.attendance,main.payroll):
                 monkeypatch.setattr(mod, "db", isolated_db)
             async with main.lifespan(main.app):
                 with isolated_db() as conn:

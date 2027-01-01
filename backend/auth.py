@@ -7,13 +7,23 @@ import core
 from core import lock_write, require, actor, audit
 
 router = APIRouter(prefix='/api/auth')
-roles = {'admin','director','academic','mentor','teacher','finance'}
+school_roles = {'admin','director','academic','mentor','teacher','finance'}
+portal_roles = {'reception','store','editor'}
+roles = school_roles | portal_roles
 pwd = PasswordHash.recommended()
 dummy = pwd.hash(secrets.token_hex(16))
 slots = threading.BoundedSemaphore(3)
 columns = 'u.id,u.username,u.display_name,u.role,u.teacher,u.class_name AS "group",u.must_change,u.active'
 lan = bool(os.getenv('EDU_LAN_IP'))
 cookie = "__Host-edu" if lan else "edu_session"
+cookie_path = "/"
+if not lan and os.getenv("EDU_DB") == "edu_trial_forms":
+    cookie = "edu_forms_trial"
+if core.portal_preview():
+    if lan:
+        raise RuntimeError('統一入口測試版只限本機使用。')
+    cookie = "edu_portal_trial"
+    cookie_path = "/api"
 
 def init(c):
     c.execute("""
@@ -59,17 +69,19 @@ def login_session(c,res,uid):
     c.execute('DELETE FROM staff_session WHERE until_at<=now()')
     c.execute("INSERT INTO staff_session(token,uid,until_at) VALUES(%s,%s,now()+interval '8 hours')",
               (hashlib.sha256(token.encode()).hexdigest(),uid))
-    res.set_cookie(cookie,token,httponly=True,secure=lan,samesite='strict',max_age=28800,path='/')
+    res.set_cookie(cookie,token,httponly=True,secure=lan,samesite='strict',max_age=28800,path=cookie_path)
     return c.execute(f"SELECT {columns} FROM staff_account u WHERE id=%s",(uid,)).fetchone()
 
 @router.get('/me')
 def me():
     user=core.current_user.get()
     if user and user.get("signing_id"):
-        return dict(user=None,setup=False,lan=lan,school=os.getenv("EDU_DB")=="edu_school",signing=True)
+        return dict(user=None,setup=False,lan=lan,school=os.getenv("EDU_DB")=="edu_school",
+                    portal_preview=core.portal_preview(),signing=True)
     with core.db() as c:
         setup=not lan and not c.execute('SELECT 1 FROM staff_account LIMIT 1').fetchone()
-        return dict(user=user,setup=setup,lan=lan,school=c.info.dbname=='edu_school')
+        return dict(user=user,setup=setup,lan=lan,school=c.info.dbname=='edu_school',
+                    portal_preview=core.portal_preview())
 
 @router.post('/setup')
 def setup(data:dict,res:Response,request:Request):
@@ -108,7 +120,7 @@ def login(data:dict,res:Response,request:Request):
 def logout(request:Request,res:Response):
     with core.db() as c:
         c.execute("DELETE FROM staff_session WHERE token=%s",(key(request),))
-    res.delete_cookie(cookie,path='/',secure=lan,httponly=True,samesite='strict')
+    res.delete_cookie(cookie,path=cookie_path,secure=lan,httponly=True,samesite='strict')
     return {'ok':True}
 
 @router.post('/password')

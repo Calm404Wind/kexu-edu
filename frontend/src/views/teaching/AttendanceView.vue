@@ -269,6 +269,20 @@ function reload() {
   readWeek();
   if (props.lessonId) readLesson(props.lessonId);
 }
+function reloadIfIdle() {
+  if (
+    busy.value ||
+    document.hidden ||
+    !props.lessonId ||
+    detail.value?.lesson.id !== props.lessonId ||
+    registrationPanel.value?.isEditing() ||
+    document.activeElement?.matches('input, textarea, select, [contenteditable]') ||
+    JSON.stringify(detail.value) !== savedDetail
+  )
+    return;
+  error.value = '';
+  readLesson(props.lessonId);
+}
 function setMark(row, value) {
   if (busy.value || !editable.value || (value === 'leave' && !row.approved_leave)) return;
   row.status = value;
@@ -315,7 +329,7 @@ function save(action) {
     action,
     version: d.record?.version || 0,
     lesson_version: d.lesson.version,
-    registration_version: registration.value?.version,
+    registration_version: registration.value?.id ? registration.value.version : 0,
     start: d.start,
     end: d.end,
     progress: d.progress,
@@ -455,6 +469,7 @@ onBeforeUnmount(() => {
         :busy="busy"
         :toast="toast"
         @state="registration = $event"
+        @stale="reloadIfIdle"
         @signing="emit('signing')"
         @working="working = $event"
         @revoke="resetSigned"
@@ -580,7 +595,7 @@ onBeforeUnmount(() => {
           <p class="muted">儲存後鎖定課次與名單。{{ submitHint }}</p>
         </div>
         <div class="row actions">
-          <button class="btn" :disabled="busy || !duration || unconfirmedLeave" @click="save('draft')">
+          <button class="btn" :disabled="busy || !registration || !duration || unconfirmedLeave" @click="save('draft')">
             儲存草稿
           </button>
           <button class="btn primary" :disabled="busy || !!submitHint" @click="save('submit')">
@@ -601,7 +616,7 @@ onBeforeUnmount(() => {
           :disabled="busy"
         />
         <div class="row actions">
-          <button class="btn" :disabled="busy || !detail.note.trim()" @click="review('return')">
+          <button class="btn" :disabled="busy || !registration || !detail.note.trim()" @click="review('return')">
             退回修改
           </button>
           <button

@@ -8,6 +8,24 @@ import DataToolbar from '../../components/layout/DataToolbar.vue';
 import EmptyState from '../../components/layout/EmptyState.vue';
 
 const p = defineProps(['user', 'api', 'db', 'toast', 'roles', 'official']);
+const previewFolder =
+  import.meta.env.VITE_PORTAL_PREVIEW === '1'
+    ? 'portal-preview'
+    : import.meta.env.VITE_FORMS_PREVIEW === '1'
+      ? 'forms-preview'
+      : '';
+const backupFolder = computed(() => (p.official ? 'school' : previewFolder));
+const roleSummary = {
+  admin: '管理所有模組、職員帳號與主機備份。',
+  director: '查閱校務、財務和操作紀錄，覆核成績、退費及工資。',
+  academic: '管理學籍、排課、實授與成績，可登記合同及申請退費。',
+  mentor: '限指定班級的學生、已發布課次、出勤跟進及已發布成績。',
+  teacher: '限本人授課、點名、成績錄入與個人課酬及工資條。',
+  finance: '處理收退費、消課、課酬及工資，核對收支流水。',
+  reception: '可查看招生接待資料、班型及渠道測算，無權讀取學生名冊。',
+  store: '可查看教室及設備清單，無權更改設備設定或查閱課表。',
+  editor: '可使用宣傳及招生測算工具。官網後台需另行授權。',
+};
 const accounts = ref([]);
 const backups = ref([]);
 const f = ref(null);
@@ -21,7 +39,7 @@ const filteredAccounts = computed(() => {
   return accounts.value.filter(
     (x) =>
       (!roleFilter.value || x.role === roleFilter.value) &&
-      [x.display_name, x.username, x.teacher, x.group].join(' ').toLowerCase().includes(key),
+      [x.display_name, x.username, p.roles[x.role], x.teacher, x.group].join(' ').toLowerCase().includes(key),
   );
 });
 const filters = computed(() =>
@@ -96,7 +114,7 @@ onMounted(load);
       :count="filteredAccounts.length"
       :filters="filters"
       :disabled="busy || loading"
-      placeholder="搜尋姓名、帳號或指定範圍"
+      placeholder="搜尋姓名、帳號、職務或指定範圍"
     >
       <select v-model="roleFilter" aria-label="職務篩選" :disabled="busy || loading">
         <option value="">所有職務</option>
@@ -179,9 +197,10 @@ onMounted(load);
       </table>
       <template #footer>
         <span class="backup-note">
-          本機服務運行期間每天自動備份一次。最近 20 份檔案存放在主機的
-          <code>%LOCALAPPDATA%\EduTimetableDev\backups<span v-if="official">\school</span></code
-          >。 備份含敏感資料，請另行加密並保存異機副本。
+          {{ previewFolder ? '測試庫未開啟每日自動備份。' : '本機服務運行期間每天自動備份一次。' }}
+          本頁顯示最近 20 份備份。存放目錄為
+          <code>%LOCALAPPDATA%\EduTimetableDev\backups<span v-if="backupFolder">\{{ backupFolder }}</span></code>。
+          備份含敏感資料，請另行加密並保存異機副本。
         </span>
       </template>
     </DataTableCard>
@@ -203,7 +222,7 @@ onMounted(load);
         <label>姓名<input v-model.trim="f.display_name" maxlength="40" required /></label>
         <label
           >職務
-          <select v-model="f.role">
+          <select v-model="f.role" aria-describedby="staff-role-summary">
             <option v-for="(n, k) in roles" :key="k" :value="k">{{ n }}</option>
           </select>
         </label>
@@ -215,6 +234,9 @@ onMounted(load);
           </select>
         </label>
       </div>
+      <p id="staff-role-summary" class="role-summary" aria-live="polite">
+        <ShieldCheck aria-hidden="true" />{{ roleSummary[f.role] }}
+      </p>
       <label v-if="f.role === 'teacher'"
         >教師
         <select v-model="f.teacher" required>
@@ -251,5 +273,19 @@ onMounted(load);
 .backup-note {
   overflow-wrap: anywhere;
   color: var(--text-secondary);
+}
+.role-summary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  margin: 0;
+}
+.role-summary svg {
+  align-self: flex-start;
+  margin-top: 3px;
+  color: var(--brand);
 }
 </style>

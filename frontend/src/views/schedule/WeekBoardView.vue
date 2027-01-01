@@ -215,8 +215,8 @@ const printPage = () => window.print();
           ><span
             v-if="!official && current === '初三復讀班' && week === base"
             class="example-tag"
-            title="30 個匿名示例學生，教師與教室為試排"
-            >師生及教室為示例</span
+            title="原表提供科目與時段，未指定教師、教室或學生名單"
+            >Excel 原班課表</span
           ><span class="bar"></span><span>{{ sessions.filter((x) => !x.isRest).length }} 節</span
           ><span class="sep"></span><span>{{ minutes }}</span>
           <div class="spacer"></div>
@@ -343,8 +343,7 @@ const printPage = () => window.print();
       </table>
     </DataTableCard>
     <div class="hint" v-if="!official">
-      <Info />日期為試排示例。初三復讀班的教師、教室及 30 名學員均為示例，點課次可查看 Excel
-      來源。其他班級未填的資源不參與衝突檢查。
+      <Info />日期為試排日期。點選課次可查看 Excel 來源。未指定的教師、教室和學生不參與衝突檢查。
     </div>
   </PageTemplate>
 </template>

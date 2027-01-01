@@ -136,9 +136,17 @@ def _month(raw):
     return date.fromisoformat(raw + "-01")
 
 
-def _one(c, query, args, message="找不到記錄，請重新整理。"):
+def _stale(message):
+    # Only stale operations require closing the form. Correctable limits and
+    # duplicate receipt numbers also return 409 but must preserve the input.
+    return ScheduleError(message, 409, [{"kind": "finance_stale"}])
+
+
+def _one(c, query, args, message="找不到記錄，請重新整理。", *, stale=False):
     row = c.execute(query, args).fetchone()
     if not row:
+        if stale:
+            raise _stale(message)
         raise ScheduleError(message, 409)
     return row
 
@@ -150,7 +158,7 @@ def _rows(c, query, args=()):
 
 
 def _account(c, account):
-    return _one(c, "SELECT * FROM finance_balance WHERE id=%s", (_id(account),))
+    return _one(c, "SELECT * FROM finance_balance WHERE id=%s", (_id(account),), stale=True)
 
 
 def _check_balance(c, account):
@@ -183,7 +191,7 @@ def _entry(c, data, user, kind):
     if kind == "refund":
         refund_id = _id(data.get("id"))
         req = _one(c, """UPDATE finance_refund SET status='paid' WHERE id=%s AND status='approved'
-                         RETURNING account,qty,amount""", (refund_id,), "此申請未獲批准或已處理。")
+                         RETURNING account,qty,amount""", (refund_id,), "此申請未獲批准或已處理。", stale=True)
         account, qty, amount = req["account"], req["qty"], req["amount"]
     else:
         amount = _number(data, "amount", kind == "receipt")
@@ -201,7 +209,7 @@ def _entry(c, data, user, kind):
         lesson_id = _id(data.get("lesson_id"))
         lesson = _one(c, """SELECT t.teacher,l.subject FROM teaching_record t JOIN lesson l ON l.id=t.lesson_id
             WHERE t.lesson_id=%s AND t.status='approved' AND l.cancelled_at IS NULL""",
-            (lesson_id,), "須先完成實授與考勤審核。")
+            (lesson_id,), "須先完成實授與考勤審核。", stale=True)
         if kind == "pay":
             person = lesson["teacher"]
             if not person:
@@ -212,10 +220,10 @@ def _entry(c, data, user, kind):
             _one(c, """SELECT 1 FROM attendance a JOIN lesson_member m USING(lesson_id,student)
                 WHERE lesson_id=%s AND student=%s AND m.replaced_by IS NULL
                 AND a.status IN ('present','late','absent','leave','early')""",
-                (lesson_id, person), "找不到該學生已確認的出勤記錄。")
+                (lesson_id, person), "找不到該學生已確認的出勤記錄。", stale=True)
         if c.execute("""SELECT 1 FROM finance_active WHERE kind=%s AND lesson_id=%s
                 AND (kind='pay' OR person=%s)""", (kind, lesson_id, person)).fetchone():
-            raise ScheduleError("這筆實授已核定，請勿重複入賬。", 409)
+            raise _stale("這筆實授已核定，請勿重複入賬。")
     result = _one(c, """INSERT INTO finance_entry
             (kind,account,lesson_id,person,qty,amount,proof,note,refund_id,operator)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
@@ -235,7 +243,7 @@ def _request(c, data, user):
     if c.execute("""SELECT 1 FROM finance_refund WHERE account=%s AND qty=%s AND amount=%s
             AND note=%s AND status IN ('pending','approved')""",
             (a["id"], qty, amount, note)).fetchone():
-        raise ScheduleError("相同的退費申請已在審核或等待退款，請先核對申請進度。", 409)
+        raise _stale("相同的退費申請已在審核或等待退款，請先核對申請進度。")
     row = _one(c, """INSERT INTO finance_refund(account,qty,amount,note,applicant,operator)
                      VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",
         (a["id"], qty, amount, note, user["id"], user["username"]))
@@ -248,13 +256,13 @@ def _review(c, data, user, action):
     return _one(c, """UPDATE finance_refund SET status=%s, reviewer=%s, reviewed_at=clock_timestamp(),
         decision=%s WHERE id=%s AND status='pending' AND applicant<>%s RETURNING id""",
         (status, user["username"], _text(data, "note", "審核意見", True, 500),
-         _id(data.get("id")), user["id"]), "僅可審核他人提交且仍待審的申請。")
+         _id(data.get("id")), user["id"]), "僅可審核他人提交且仍待審的申請。", stale=True)
 
 
 def _reverse(c, data, user):
     entry = _one(c, """SELECT e.* FROM finance_active e LEFT JOIN finance_settled s ON e.id=s.entry_id
         WHERE e.id=%s AND s.entry_id IS NULL""", (_id(data.get("id")),),
-        "找不到原單，或該筆流水已結算、已沖銷。")
+        "找不到原單，或該筆流水已結算、已沖銷。", stale=True)
     row = _one(c, """INSERT INTO finance_entry(kind,account,lesson_id,person,qty,amount,note,reversal_of,operator)
         SELECT kind,account,lesson_id,person,-qty,-amount,%s,id,%s FROM finance_entry WHERE id=%s
         RETURNING id""", (_text(data, "note", "沖銷原因", True, 500), user["username"], entry["id"]))
@@ -275,7 +283,7 @@ def _settle(c, data, user):
          AND s.entry_id IS NULL ORDER BY e.id""", (teacher, month, month))
     ids = data.get("ids")
     if not isinstance(ids, list) or not ids or sorted(map(_id, ids)) != [p["id"] for p in pending]:
-        raise ScheduleError("請核定本月該教師所有實授課酬，重新整理後核對批次。", 409)
+        raise _stale("本月待結課酬清單已變更，請核對該教師的實授與結算批次。")
     batch = _one(c, """INSERT INTO finance_batch(teacher,month,operator,note)
         VALUES(%s,%s,%s,%s) RETURNING id""",
         (teacher, month, user["username"], _text(data, "note", "結算憑據", True, 500)))
@@ -307,6 +315,9 @@ def post(action: str, data: dict):
             elif action in ("approve", "reject"):
                 result = _review(c, data, user, action)
             else:
+                if action == "contract":
+                    from admission_convert import check_contract_code
+                    check_contract_code(c, _text(data, "code", "合同編號"))
                 handler = {"request": _request, "contract": _contract, "reverse": _reverse, "settle": _settle}
                 result = handler[action](c, data, user)
             audit(c, _ACTIONS[action], f"#{result['id']}")

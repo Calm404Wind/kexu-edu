@@ -38,11 +38,11 @@ const sourceRows = computed(() => {
     :description="
       '共 ' +
       src.sheets.length +
-      ' 張工作表，已試排 ' +
+      ' 張工作表，初次匯入時排入 ' +
       (src.placed || 0) +
-      ' 節基礎課及 ' +
+      ' 節基礎課，另保留 ' +
       src.changes.length +
-      ' 項個別調課。原始檔案保持不變。'
+      ' 筆個別調課差異供核對。'
     "
   >
     <template #subtabs
@@ -64,7 +64,7 @@ const sourceRows = computed(() => {
       教師和個人頁的可辨識時段，僅供交叉比對，不重複加入班表。
     </p>
     <p class="muted" v-else-if="sourceTab === '個人調課'">
-      A03 相對 A02 的八處差異，用「學員 01」模擬個人課表。下方保留原始調整記錄。
+      下表列出個人課表（A03）與原班課表（A02）的差異。請先核對學生身分和參課名單，再從原課安排個別調課。
     </p>
     <p class="muted" v-else-if="sourceTab === '核對提示'">
       以下是初次讀取原檔時的記錄，已修正的試排不會改寫原始提示。

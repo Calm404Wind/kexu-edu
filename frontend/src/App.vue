@@ -1,9 +1,11 @@
 <script setup>
 import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import Access from './Access.vue';
+import ViewLoadError from './components/layout/ViewLoadError.vue';
 import AppShell from './components/layout/AppShell.vue';
 import { mon, validDay, weekDays } from './utils/date.js';
 import { base, views, types } from './utils/schedule.js';
+import { useVisibleRefresh } from './utils/useVisibleRefresh.js';
 import {
   roles,
   canSchedule,
@@ -13,22 +15,34 @@ import {
   routeHash,
   writeHash,
   financePage,
+  portalOnly,
 } from './config/navigation.js';
+const portalPreview = import.meta.env.VITE_PORTAL_PREVIEW === '1';
+const isWorkspace = (page) => ['home','admissions','publicity','research','rooms','school'].includes(page);
+const lazyView = (loader) => defineAsyncComponent({ loader, errorComponent: ViewLoadError });
 const modules = {
-  home: defineAsyncComponent(() => import('./views/DashboardView.vue')),
-  week: defineAsyncComponent(() => import('./views/schedule/WeekBoardView.vue')),
-  data: defineAsyncComponent(() => import('./views/schedule/BaseResourcesView.vue')),
-  rest: defineAsyncComponent(() => import('./views/schedule/TeacherRestView.vue')),
-  source: defineAsyncComponent(() => import('./views/schedule/SourceAuditView.vue')),
-  registry: defineAsyncComponent(() => import('./views/teaching/RegistryView.vue')),
-  attendance: defineAsyncComponent(() => import('./views/teaching/AttendanceView.vue')),
-  grades: defineAsyncComponent(() => import('./views/teaching/GradesView.vue')),
-  finance: defineAsyncComponent(() => import('./views/finance/FinanceView.vue')),
-  history: defineAsyncComponent(() => import('./views/system/HistoryLogView.vue')),
-  admin: defineAsyncComponent(() => import('./views/system/AdminView.vue')),
+  principal: lazyView(() => import('./views/principal/PrincipalView.vue')),
+  warehouse: lazyView(() => import('./views/warehouse/WarehouseView.vue')),
+  library: lazyView(() => import('./views/warehouse/ResourceFiles.vue')),
+  intake: lazyView(() => import('./views/admissions/IntakeView.vue')),
+  campaign: lazyView(() => import('./views/outreach/CampaignView.vue')),
+  workspace: lazyView(() => import('./views/portal/Workspace.vue')),
+  overview: lazyView(() => import('./views/DashboardView.vue')),
+  week: lazyView(() => import('./views/schedule/WeekBoardView.vue')),
+  data: lazyView(() => import('./views/schedule/BaseResourcesView.vue')),
+  rest: lazyView(() => import('./views/schedule/TeacherRestView.vue')),
+  source: lazyView(() => import('./views/schedule/SourceAuditView.vue')),
+  registry: lazyView(() => import('./views/teaching/RegistryView.vue')),
+  attendance: lazyView(() => import('./views/teaching/AttendanceView.vue')),
+  grades: lazyView(() => import('./views/teaching/GradesView.vue')),
+  finance: lazyView(() => import('./views/finance/FinanceView.vue')),
+  forms: lazyView(() => import('./views/forms/FormsView.vue')),
+  payroll: lazyView(() => import('./views/payroll/PayrollView.vue')),
+  history: lazyView(() => import('./views/system/HistoryLogView.vue')),
+  admin: lazyView(() => import('./views/system/AdminView.vue')),
 };
-const ScheduleDialogs = defineAsyncComponent(() => import('./views/schedule/ScheduleDialogs.vue'));
-const StudentSign = defineAsyncComponent(() => import('./components/registration/StudentSign.vue'));
+const ScheduleDialogs = lazyView(() => import('./views/schedule/ScheduleDialogs.vue'));
+const StudentSign = lazyView(() => import('./components/registration/StudentSign.vue'));
 const signing = ref(false);
 const activity = typeof BroadcastChannel === 'function' ? new BroadcastChannel('edu-session-mode') : null;
 if (activity) activity.onmessage = () => window.location.reload();
@@ -48,38 +62,52 @@ const ready = ref(false),
   message = ref(''),
   topError = ref('');
 const db = shallowRef({ lessons: [], rests: [], resources: {}, rosters: {}, pending: 0 });
+const workspace = ref({ school: {}, tools: [], tasks: [], favorites: null });
+const admissionsTodo = ref({});
+const webTodo = ref({});
+const warehouseTodo = ref({});
+const missingSummaries = ref([]);
+const linkedStudent = ref('');
 const logs = shallowRef([]),
   src = shallowRef({ sheets: [], issues: [], details: [], pending: [], changes: [], lessons: [] });
 const dialog = shallowRef(null);
 const filters = reactive({
   group: '初三復讀班',
-  teacher: '示例·陳老師',
-  student: '學員 01',
-  room: '示例·301 教室',
+  teacher: '',
+  student: '',
+  room: '',
 });
 const route = shallowRef({ page: 'home', week: base });
 const page = computed(() => route.value.page),
   week = computed(() => route.value.week);
 
 const loadedWeek = ref(base);
-const nav = computed(() => navigation(user.value?.role, official.value, db.value.pending));
+const nav = computed(() => navigation(user.value?.role, official.value || portalPreview, db.value.pending));
 const menus = computed(() => nav.value.pages);
 const section = computed(() => menus.value.find((p) => p.key === page.value)?.section);
-const viewKey = computed(() => (section.value ? 'finance' : page.value));
+const viewKey = computed(() => isWorkspace(page.value) ? 'workspace' : section.value ? 'finance' : page.value);
 const context = computed(() => ({
   role: user.value?.role,
   official: official.value,
-  lan: lan.value,
+  lan: lan.value || portalPreview,
   menus: menus.value,
 }));
 const tasks = computed(() => {
   const { lessons, pending, stats = {} } = db.value;
   const drafts = lessons.filter((l) => !l.published).length;
-  const outstanding = Math.max(0, lessons.length - drafts - (stats.approved || 0) - (stats.submitted || 0));
+  const intake = admissionsTodo.value;
   return [
+    { page: 'intake', tab: 'inbox', label: '官網待處理諮詢', count: webTodo.value.unread || undefined },
+    { page: 'intake', tab: 'due', label: '到期待跟進', count: intake.due || undefined },
+    { page: 'intake', tab: 'visits', label: '今日及逾期預約', count: intake.visits || undefined },
+    { page: 'intake', tab: 'signed', label: '已簽約待入學', count: intake.signed || undefined },
+    { page: 'warehouse', tab: 'dispatch', label: '班級待發份數', count: warehouseTodo.value.pending || undefined },
+    { page: 'warehouse', tab: 'low', label: '低於安全庫存的品項', count: warehouseTodo.value.low || undefined },
+    { page: 'warehouse', tab: 'loans', label: '設備借出未還', count: warehouseTodo.value.loans || undefined },
     { page: 'source', tab: 'pending', label: '待處理的排課衝突', count: pending },
+    { page: 'attendance', label: '待覆核的實授', count: canPlan.value ? stats.submitted : undefined },
     { page: 'week', label: '尚未發布的課次', count: drafts || undefined },
-    { page: 'attendance', label: '未完成的點名與實授', count: outstanding },
+    { page: 'attendance', label: '已下課未提交實授', count: stats.due },
     { page: 'grades', label: '待審核的考試', count: stats.exams },
     { page: 'finance-tuition', tab: 'refunds', label: '待審核的退費', count: stats.refunds },
   ].filter((t) => t.count != null && menus.value.some((p) => p.key === t.page));
@@ -91,12 +119,25 @@ const viewProps = computed(() => {
     week: loadedWeek.value,
     requestedWeek: r.week,
     busy: busy.value || loadedWeek.value !== r.week,
-    official: official.value,
+    official: official.value || portalPreview,
     canPlan: canPlan.value,
   };
   const shared = { api, user: user.value, db: db.value, toast, week: r.week, routeTab: r.tab };
   switch (viewKey.value) {
-    case 'home':
+    case 'principal':
+      return { api, toast, start:r.start, end:r.end, tab:r.tab };
+    case 'warehouse':
+      return {api,user:user.value,toast,tab:r.tab,itemId:r.itemId,className:r.className,room:r.room};
+    case 'library':
+      return {api,user:user.value,toast};
+    case 'campaign':
+      return { api, user: user.value, toast, tab:r.tab, start:r.start, end:r.end, scope:r.scope };
+    case 'intake':
+      return { api, user: user.value, toast, tab: r.tab, caseId: r.caseId, webTodo:webTodo.value };
+    case 'workspace':
+      return { ...shared, page: page.value, navigation: nav.value, workspace: workspace.value,
+        tasks: tasks.value, busy: busy.value };
+    case 'overview':
       return { ...board, days: weekDays(loadedWeek.value), user: user.value, tasks: tasks.value };
     case 'week':
       return { ...board, tab: r.tab, current: filters[r.tab], list: r.list };
@@ -113,16 +154,34 @@ const viewProps = computed(() => {
     case 'attendance':
       return { ...shared, lessonId: r.lesson };
     case 'registry':
-      return { api, user: user.value, db: db.value, toast, routeTab: r.tab };
+      return { api, user: user.value, db: db.value, toast, routeTab: r.tab, linkedStudent: linkedStudent.value };
     case 'finance':
-      return { ...shared, section: section.value };
+      return { ...shared, section: section.value, linkedStudent: linkedStudent.value, ledgerMonth:r.ledgerMonth };
+    case 'forms':
+      return { ...shared, paperSeed: r.paperSeed };
     default:
       return shared;
   }
 });
 const viewEvents = computed(() => {
+  const dispatch = (className) => update({page:'warehouse',tab:'dispatch',className,week:week.value});
   switch (viewKey.value) {
-    case 'home':
+    case 'principal':
+      return { change:setTab, range: (start,end) => patch({start,end}),
+        open: (target,tab,params) => update({page:target,tab,week:week.value,...params}) };
+    case 'warehouse':
+      return { go, refresh:load, change:(tab,params) => update({ page:'warehouse', week:week.value, tab, ...params }) };
+    case 'campaign':
+      return { change:setTab };
+    case 'intake':
+      return { go, focus, dispatch, refresh: load,
+        change: (tab, caseId) => patch({tab, caseId}),
+        link: (target, student) => { linkedStudent.value = student; go(target); },
+      };
+    case 'workspace':
+      return { go, refresh: load, devices:room=>update({page:'warehouse',tab:'devices',room,week:week.value}),
+        detail: (x) => show('detail', x), changed: (fields) => Object.assign(workspace.value, fields) };
+    case 'overview':
       return { go, week: jump, refresh: load, detail: (x) => show('detail', x) };
     case 'week':
       return {
@@ -142,9 +201,12 @@ const viewEvents = computed(() => {
     case 'history':
       return { refresh: load };
     case 'registry':
-      return { refresh: load, focus, tab: setTab };
+      return { refresh: load, focus, dispatch, tab: setTab };
     case 'attendance':
       return { refresh: load, tab: setTab, week: jump, lesson: attend, signing: startSigning };
+    case 'payroll':
+    case 'forms':
+      return { tab: setTab, go };
     case 'finance':
     case 'grades':
       return { tab: setTab };
@@ -160,6 +222,7 @@ function toast(t) {
   timer = setTimeout(() => (message.value = ''), 3400);
 }
 const inFlight = ref(0);
+let loggingOut = false;
 async function api(path, method = 'GET', data) {
   inFlight.value++;
   try {
@@ -169,14 +232,38 @@ async function api(path, method = 'GET', data) {
   }
 }
 async function request(path, method, data) {
-  const r = await fetch('/api/' + path, {
+  const options = {
     method,
     headers: { 'Content-Type': 'application/json', 'X-Edu': 'local' },
     body: data ? JSON.stringify(data) : undefined,
-  });
-  const value = await r.json().catch(() => ({ message: '伺服器回應異常，請重新整理。' }));
+  };
+  const read = portalPreview && method === 'GET';
+  const current = user.value;
+  const wasSigning = signing.value;
+  let r, value;
+  for (let attempt = 0; ; attempt++) {
+    if (loggingOut && path !== 'auth/logout') throw new Error('正在登出，已停止讀取。');
+    try {
+      r = await fetch('/api/' + path, options);
+      value = await r.json();
+      if (!read || attempt || r.status !== 503) break;
+    } catch (error) {
+      if (!(error instanceof TypeError)) {
+        if (error instanceof SyntaxError) throw new Error('伺服器回應異常，請重新整理。');
+        throw error;
+      }
+      if (!read || attempt) {
+        throw Object.assign(new Error(method === 'GET'
+          ? '讀取時連線中斷，請重試。'
+          : '連線中斷，請先核對是否已儲存，再決定是否重送。'), { offline: true });
+      }
+    }
+    // Only retry a transient preview read, never replay a mutation.
+    await new Promise(resolve => setTimeout(resolve, 250 + Math.random() * 250));
+    if (current !== user.value || wasSigning !== signing.value) throw new Error('登入已變更，請重新整理。');
+  }
   if (
-    r.status === 401 &&
+    r.status === 401 && !loggingOut &&
     (user.value || signing.value) &&
     !['auth/login', 'registration/unlock'].includes(path)
   )
@@ -185,6 +272,7 @@ async function request(path, method, data) {
   if (!r.ok)
     throw Object.assign(new Error(value.message || '資料格式有誤，請重新核對。'), {
       conflicts: value.conflicts || [],
+      status: r.status,
     });
   return value;
 }
@@ -193,18 +281,38 @@ async function load() {
     requested = week.value;
   busy.value = true;
   topError.value = '';
+  const unavailableSummaries = [];
+  const summary = async (path, label) => {
+    try {
+      return await api(path);
+    } catch (error) {
+      if (!portalPreview || (!error.offline && !(error.status >= 500))) throw error;
+      unavailableSummaries.push(label);
+      return {};
+    }
+  };
   try {
-    const [b, s, h] = await Promise.all([
-      api('board?monday=' + week.value),
+    const [b, s, h, w, a, stock, inbox] = await Promise.all([
+      portalOnly(user.value.role) ? db.value : api('board?monday=' + week.value),
       page.value === 'source' ? api('source') : null,
       page.value === 'history' ? api('history') : null,
+      isWorkspace(page.value) ? api('portal') : null,
+      menus.value.some(p => p.key === 'intake') ? summary('admissions/summary/today', '招生') : null,
+      menus.value.some(p => p.key === 'warehouse') ? summary('warehouse/summary', '倉庫') : null,
+      menus.value.some(p => p.key === 'intake') ? summary('admissions/web/summary', '官網諮詢') : null,
     ]);
     if (n !== loadNo) return;
+    missingSummaries.value = unavailableSummaries;
     db.value = b;
     loadedWeek.value = requested;
     views.forEach((t) => {
-      if (!b.resources[t].includes(filters[t])) filters[t] = b.resources[t][0] || '';
+      const options = b.resources[t] || [];
+      if (!options.includes(filters[t])) filters[t] = options[0] || '';
     });
+    if (w) workspace.value = w;
+    if (a) admissionsTodo.value = a;
+    if (stock) warehouseTodo.value = stock;
+    webTodo.value = inbox || {};
     if (s) src.value = s;
     if (h) logs.value = h;
     ready.value = true;
@@ -240,6 +348,10 @@ function enter(me) {
   if (me.group) filters.group = me.group;
   commit(readHash(context.value), { replace: true, refresh: true });
 }
+function signedIn(me) {
+  activity?.postMessage('session');
+  enter(me);
+}
 function canLeave() {
   return dialogRef.value?.changedView?.() !== false && child.value?.changedView?.() !== false;
 }
@@ -255,6 +367,7 @@ function syncResource() {
 function commit(next, { replace = false, refresh = false } = {}) {
   const prev = route.value;
   const changed = prev.page !== next.page;
+  if (changed && prev.page !== 'intake') linkedStudent.value = '';
   const reload = refresh || changed || prev.week !== next.week;
   dialog.value = null;
   route.value = next;
@@ -277,6 +390,7 @@ function update(patch, { external = false, refresh = false } = {}) {
 }
 function onHash() {
   if (
+    loggingOut ||
     signing.value ||
     !user.value ||
     user.value.must_change ||
@@ -337,13 +451,16 @@ function saved(values, msg) {
   toast(msg);
 }
 async function logout() {
-  if (!signing.value && !canLeave()) return;
+  if (loggingOut || (!signing.value && !canLeave())) return;
+  loggingOut = true;
   try {
     await api('auth/logout', 'POST', {});
     activity?.postMessage('logout');
-    window.location.replace('#');
+    // Clear the route without triggering a hash change on the signed-out page.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
     window.location.reload();
   } catch {
+    loggingOut = false;
     window.alert('未能完成登出，請確認連線後再試。');
   }
 }
@@ -353,6 +470,18 @@ function changePass() {
   }
 }
 
+async function pollInbox() {
+  if (loggingOut || !portalPreview || document.hidden || !user.value || !ready.value || busy.value ||
+      signing.value || inFlight.value || !menus.value.some(p => p.key === 'intake')) return;
+  const n = loadNo;
+  const current = user.value;
+  try {
+    const info = await request('admissions/web/summary', 'GET');
+    if (current === user.value && n === loadNo) webTodo.value = info;
+  } catch { /* Keep the current view during a temporary disconnect. */ }
+}
+// Serialize background reads without delaying explicit page loads or mutations.
+if (portalPreview) useVisibleRefresh(pollInbox);
 onMounted(() => {
   check();
   window.addEventListener('hashchange', onHash);
@@ -364,7 +493,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div v-if="checking" class="startup">正在連接教務系統…</div>
+  <div v-if="checking" class="startup">正在連接校務管理平台…</div>
   <div v-else-if="unavailable" class="startup">
     伺服器尚未就緒。<button class="btn" @click="check">重新連線</button>
   </div>
@@ -379,7 +508,7 @@ onUnmounted(() => {
       changing = false;
       onHash();
     "
-    @enter="enter"
+    @enter="signedIn"
     @logout="logout"
   />
   <template v-else>
@@ -401,10 +530,14 @@ onUnmounted(() => {
         @password="changePass"
         @logout="logout"
       >
+        <div v-if="ready && missingSummaries.length && !topError" class="error" role="status">
+          {{ missingSummaries.join('、') }}待辦摘要暫時無法更新，待辦數量可能不完整。
+          <button class="btn" :disabled="busy" @click="load">重試</button>
+        </div>
         <component
           v-if="ready"
           :is="modules[viewKey]"
-          :key="viewKey"
+          :key="viewKey === 'workspace' ? page : viewKey"
           ref="child"
           v-bind="viewProps"
           v-on="viewEvents"
