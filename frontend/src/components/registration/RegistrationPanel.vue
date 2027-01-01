@@ -14,7 +14,7 @@ const props = defineProps({
   toast: Function,
   editable: Boolean,
 });
-const emit = defineEmits(['state', 'signing', 'working', 'revoke']);
+const emit = defineEmits(['state', 'stale', 'signing', 'working', 'revoke']);
 const lesson = computed(() => props.detail.lesson);
 const path = 'registration/' + lesson.value.id;
 const record = ref(null);
@@ -24,6 +24,7 @@ const stale = computed(
   () =>
     record.value &&
     (record.value.lesson_version !== lesson.value.version ||
+      record.value.record_version !== (props.detail.record?.version || 0) ||
       (record.value.status || '') !== (props.detail.record?.status || '')),
 );
 const canWrite = computed(
@@ -51,6 +52,7 @@ const labels = {
 let seq = 0;
 let timer;
 let paused = false;
+let openedRecord;
 const stamp = (t) => (t ? t.slice(11, 19) : '');
 async function refresh() {
   const key = ++seq;
@@ -58,9 +60,32 @@ async function refresh() {
   try {
     const value = await props.api(path);
     if (key !== seq || paused) return;
+    const previous = record.value;
     record.value = value;
     failure.value = '';
+    // Another teacher window can withdraw a signature between two reads.
+    // Reset only the affected marks, retaining all typed notes and progress.
+    if (canWrite.value && previous?.id && previous.version !== value.version) {
+      if (previous.id !== value.id) emit('revoke', null);
+      else {
+        const current = new Map(value.students.map((s) => [s.student, s.signed_at]));
+        for (const s of previous.students) {
+          if (s.signed_at && current.get(s.student) !== s.signed_at) emit('revoke', s.student);
+        }
+      }
+    }
+    // A failed write also refreshes progress. Never let a second click apply
+    // old ink, a photo or a correction to the registration just fetched.
+    if (
+      mode.value && mode.value !== 'sheet' &&
+      (stale.value || openedRecord.id !== value.id || openedRecord.version !== value.version)
+    ) {
+      mode.value = '';
+      error.value = '本節登記或實授已有變動，已關閉舊視窗。請核對最新資料後再操作。';
+      props.toast(error.value);
+    }
     emit('state', stale.value ? null : value);
+    if (stale.value) emit('stale');
   } catch (e) {
     if (key !== seq || paused) return;
     failure.value = e.message;
@@ -74,7 +99,10 @@ function resume() {
   paused = false;
   refresh();
   timer = setInterval(() => {
-    if (!document.hidden && !props.busy && !saving.value && !reading.value && !mode.value && props.editable)
+    if (
+      !document.hidden && !props.busy && !saving.value && !reading.value && !mode.value &&
+      props.detail.record?.status !== 'approved'
+    )
       refresh();
   }, 5000);
 }
@@ -91,6 +119,7 @@ onActivated(resume);
 onDeactivated(pause);
 onBeforeUnmount(pause);
 function open(value, student = '') {
+  openedRecord = record.value;
   error.value = '';
   reason.value = '';
   selected.value = student;
@@ -101,6 +130,8 @@ function close() {
 }
 async function send(action, extra = {}) {
   if (saving.value || !canWrite.value) return;
+  const target = action === 'lock' ? record.value : openedRecord;
+  if (action !== 'lock' && !mode.value) return;
   saving.value = true;
   emit('working', true);
   error.value = '';
@@ -108,8 +139,8 @@ async function send(action, extra = {}) {
   reading.value = false;
   try {
     await props.api(path + '/' + action, 'POST', {
-      lesson_version: lesson.value.version,
-      version: record.value.version,
+      lesson_version: target.lesson_version,
+      version: target.version,
       ...extra,
     });
     mode.value = '';

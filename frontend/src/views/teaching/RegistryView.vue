@@ -18,8 +18,9 @@ import EmptyState from '../../components/layout/EmptyState.vue';
 import { today as campusToday } from '../../utils/date.js';
 import { downloadXlsx } from '../../utils/export.js';
 import { registryTabs } from '../../utils/schedule.js';
-const p = defineProps(['api', 'user', 'db', 'toast', 'routeTab']);
-const emit = defineEmits(['refresh', 'focus', 'tab']);
+import { contactSearch } from '../../utils/contactSearch.js';
+const p = defineProps(['api', 'user', 'db', 'toast', 'routeTab', 'linkedStudent']);
+const emit = defineEmits(['refresh', 'focus', 'tab', 'dispatch']);
 const edit = ['admin', 'academic'].includes(p.user.role);
 const tabs =
   p.user.role === 'mentor'
@@ -33,13 +34,13 @@ const descriptions = [
   '請沿用範本首列欄名，每位學生使用唯一代號。重複代號會停止整批匯入。',
 ];
 const placeholders = [
-  '搜尋學生、監護人或班級',
-  '搜尋教師或任教科目',
+  '搜尋學生、監護人、電話或班級',
+  '搜尋教師、電話或任教科目',
   '搜尋班級或課程',
   '搜尋學生、班級或經辦人',
 ];
 const tab = computed(() => Math.max(0, registryTabs.slice(0, tabs.length).indexOf(p.routeTab))),
-  q = ref(''),
+  q = ref(p.linkedStudent || ''),
   group = ref(''),
   people = ref([]),
   events = ref([]),
@@ -91,12 +92,32 @@ const rows = computed(() => {
               x.kind === (tab.value ? 'teacher' : 'student') &&
               (!group.value || x.groups.includes(group.value)),
           );
-  const query = q.value.trim().toLowerCase();
-  return query ? source.filter((x) => Object.values(x).join(' ').toLowerCase().includes(query)) : source;
+  if (!q.value.trim()) return source;
+  const matches = contactSearch(q.value);
+  return source.filter(x => matches(x.phone, [Object.values(x).join(' ')]));
 });
-const oldGroups = computed(
-  () => people.value.find((x) => x.name === f.value?.student && x.kind === 'student')?.groups || [],
-);
+const studentProfile = computed(() => people.value.find(x => x.kind === 'student' && x.name === f.value?.student));
+const oldGroups = computed(() => studentProfile.value?.groups || []);
+const classMap = computed(() => new Map(classes.value.map(c => [c.class_name, c])));
+const sourceCohort = computed(() => {
+  const groups = f.value?.from_group ? [f.value.from_group] : oldGroups.value;
+  const profiles = groups.map(n => classMap.value.get(n)).filter(Boolean);
+  const years = new Set(profiles.map(c => c.exam_year).filter(Boolean));
+  if (!years.size && studentProfile.value?.exam_year) years.add(studentProfile.value.exam_year);
+  return { years, tracks: new Set(profiles.map(c => c.track).filter(Boolean)) };
+});
+function mismatch(name) {
+  const target = classMap.value.get(name);
+  if (!target) return '';
+  const { years, tracks } = sourceCohort.value;
+  if (years.size && target.exam_year && !years.has(target.exam_year)) return '學年不符';
+  if (tracks.size && target.track && !tracks.has(target.track)) return '考試類別不符';
+  return '';
+}
+const conflict = computed(() => op.value === 'enrol' && f.value && mismatch(f.value.to_group));
+watch(() => [f.value?.from_group, f.value?.to_group], () => {
+  if (op.value === 'enrol' && f.value) f.value.confirm_cohort = false;
+});
 const file = ref(''),
   preview = ref([]),
   fileName = ref('');
@@ -129,7 +150,7 @@ function enrol(x) {
   op.value = 'enrol';
   err.value = '';
   today.value = campusToday();
-  f.value = { student: x.name, from_group: '', to_group: '', day: today.value, sync: false };
+  f.value = { student: x.name, from_group: '', to_group: '', day: today.value, sync: false, confirm_cohort: false };
   original = JSON.stringify(f.value);
 }
 async function load() {
@@ -364,6 +385,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload));
                   <button class="text" :disabled="busy" @click="emit('focus', 'group', r.class_name)">
                     {{ r.class_name }}
                   </button>
+                  <button v-if="['admin','director','academic'].includes(user.role)" class="text"
+                    :disabled="busy" @click="emit('dispatch', r.class_name)">班級發放</button>
                 </td>
                 <td>{{ r.year || '待補' }} {{ r.term }}</td>
                 <td>{{ r.starts && r.ends ? r.starts + ' 至 ' + r.ends : '—' }}</td>
@@ -450,11 +473,17 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload));
       <label
         >新班級<select v-model="f.to_group" :required="!f.from_group">
           <option value="">{{ f.from_group ? '只退原班' : '請選擇' }}</option>
-          <option v-for="n in groups.filter((x) => !oldGroups.includes(x))" :key="n">{{ n }}</option>
+          <option v-for="n in groups.filter((x) => !oldGroups.includes(x))" :key="n" :value="n"
+            :disabled="!!f.from_group && !!mismatch(n)">{{ n }}{{ mismatch(n) ? ' · ' + mismatch(n) : '' }}</option>
         </select></label
       >
+      <p v-if="conflict && f.from_group" role="alert" class="error">{{ conflict }}，請選擇同屆同類別的班級。跨屆或轉讀其他考試請另行報讀。</p>
+      <label v-else-if="conflict" class="check"><input type="checkbox" v-model="f.confirm_cohort" required />
+        {{ conflict }}，已核對另行報讀安排並保留原班。請填寫原因。
+      </label>
+      <p v-else-if="f.from_group">只可直接轉到學年和考試類別相符的班級。跨屆或轉讀其他考試請另行報讀。</p>
       <label>業務日期<input type="date" v-model="f.day" :max="today" required /></label>
-      <label>原因或備註<input v-model="f.reason" :required="!!f.from_group" /></label>
+      <label>原因或備註<input v-model="f.reason" :required="!!f.from_group || !!conflict" /></label>
       <label class="check"><input type="checkbox" v-model="f.sync" />一併更新尚未開始的普通班課</label>
       <p>名單立即生效。未勾選時，已排課次保持原樣。同步若遇衝突將整筆撤回。轉退班不會自動退款。</p></template
     >
@@ -463,7 +492,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload));
     </label>
     <template #footer>
       <button type="button" @click="close" :disabled="busy" class="btn">返回</button
-      ><button v-if="edit" class="btn primary" :disabled="busy">
+      ><button v-if="edit" class="btn primary" :disabled="busy || !!(conflict && (f.from_group || !f.confirm_cohort || !f.reason?.trim()))">
         {{ op === 'enrol' ? (f.from_group ? (f.to_group ? '確認轉班' : '確認退班') : '確認報讀') : '儲存' }}
       </button>
     </template></BaseDialog

@@ -1449,7 +1449,7 @@ body:has(.app-shell.opened) {
   .app-header {
     gap: 5px;
   }
-  #page-actions svg {
+  #page-actions .btn:not(.icon) svg {
     display: none;
   }
 }

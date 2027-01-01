@@ -13,8 +13,11 @@ import {
   CircleCheck,
   Bell,
   ArrowUpRight,
+  Search,
+  Repeat2,
 } from 'lucide-vue-next';
 import { roles } from '../../config/navigation.js';
+import BaseDialog from './BaseDialog.vue';
 const props = defineProps({
   navigation: Object,
   page: String,
@@ -26,6 +29,18 @@ const props = defineProps({
   message: String,
   tasks: Array,
 });
+const preview = import.meta.env.VITE_FORMS_PREVIEW === '1';
+const portalPreview = import.meta.env.VITE_PORTAL_PREVIEW === '1';
+const finder = ref(false);
+const searchText = ref('');
+const results = computed(() => props.navigation.pages.filter(p =>
+  [p.title, p.domain, p.key].join(' ').toLowerCase().includes(searchText.value.trim().toLowerCase())));
+function findPage() {
+  if (document.querySelector('dialog[open]') || !document.getElementById('staff-nav')) return;
+  reset();
+  searchText.value = '';
+  finder.value = true;
+}
 const emit = defineEmits(['go', 'password', 'logout', 'refresh']);
 const current = computed(() => props.navigation.pages.find((p) => p.key === props.page));
 const total = computed(() => props.tasks.reduce((n, t) => n + t.count, 0));
@@ -89,6 +104,7 @@ function menu(name) {
   panel.value = panel.value === name ? '' : name;
 }
 function go(page, tab) {
+  finder.value = false;
   panel.value = flyout.value = '';
   drawer.value = false;
   emit('go', page, tab);
@@ -99,6 +115,12 @@ function outside(e) {
   if (!e.target.closest?.('.nav-section')) flyout.value = '';
 }
 function keydown(e) {
+  if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' &&
+      document.getElementById('staff-nav') && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    findPage();
+    return;
+  }
   if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]'))
     return;
   if (panel.value) {
@@ -133,7 +155,7 @@ onBeforeUnmount(() => {
     <aside id="staff-nav" aria-label="系統側欄" :inert="mobile && !drawer">
       <div class="brand">
         <span class="mark" aria-hidden="true"><i /><i /><i /></span>
-        <template v-if="!narrow"><span>課序</span><small>教務系統</small></template>
+        <template v-if="!narrow"><span>課序</span><small>校務平台 V2.0</small></template>
         <button
           v-if="mobile"
           type="button"
@@ -280,13 +302,18 @@ onBeforeUnmount(() => {
           <PanelLeftOpen v-if="narrow" /><PanelLeftClose v-else />
         </button>
         <div class="breadcrumbs" aria-label="目前位置">
-          <span>{{ official ? '正式校務庫' : '試排資料庫' }}</span>
+          <span>{{ portalPreview ? '本機測試庫' : preview ? '表格與工資測試庫' : official ? '正式校務庫' : '試排資料庫' }}</span>
           <template v-if="current?.domain"
             ><ChevronRight /><span>{{ current.domain }}</span></template
           >
-          <ChevronRight /><strong>{{ current?.title }}</strong>
+          <ChevronRight /><strong>{{ (portalPreview || preview) && mobile ? '測試 · ' : '' }}{{ current?.title }}</strong>
         </div>
         <div class="spacer"></div>
+        <button type="button" class="open-search" aria-label="搜尋功能" title="搜尋功能 (Ctrl+K)" @click="findPage">
+          <Search /><span>搜尋功能</span><kbd>Ctrl K</kbd>
+        </button>
+        <button v-if="portalPreview && page === 'home'" class="swap" title="登出並切換試用職務"
+          aria-label="切換試用職務" @click="emit('logout')"><Repeat2/><span>切換職務</span></button>
         <div class="tasks-control" data-popover="tasks">
           <button
             ref="bell"
@@ -299,7 +326,7 @@ onBeforeUnmount(() => {
           </button>
           <div v-if="panel === 'tasks'" class="popup task-list">
             <strong>待辦事項</strong>
-            <button v-for="t in tasks.filter((t) => t.count)" :key="t.page" @click="go(t.page, t.tab)">
+            <button v-for="t in tasks.filter((t) => t.count)" :key="t.label" @click="go(t.page, t.tab)">
               {{ t.label }}<b>{{ t.count }}</b
               ><ArrowUpRight />
             </button>
@@ -316,5 +343,31 @@ onBeforeUnmount(() => {
       </div>
     </main>
     <div v-if="message" class="toast" role="status"><CircleCheck />{{ message }}</div>
+    <BaseDialog v-if="finder" title="搜尋功能" @close="finder = false" @submit="results.length && go(results[0].key)">
+      <div class="schoolform">
+        <input autofocus type="search" v-model="searchText" aria-label="搜尋功能名稱" placeholder="輸入功能名稱，按 Enter 開啟第一項" />
+      </div>
+      <div class="search-results">
+        <button v-for="p in results" :key="p.key" type="button" @click="go(p.key)">
+          <component :is="p.icon"/>{{ p.title }}<small>{{ p.domain }}</small><ChevronRight/>
+        </button>
+        <p v-if="!results.length">沒有符合的功能。</p>
+      </div>
+    </BaseDialog>
   </div>
 </template>
+<style scoped>
+.open-search,.swap {height:34px;font-size:13px;color:var(--text-muted);border-radius:8px;padding:0 10px}
+.open-search {background:var(--bg-subtle);border:1px solid var(--border-subtle)}
+.open-search kbd {font:12px system-ui;color:var(--text-muted);margin-left:12px}
+.open-search:hover,.swap:hover {color:var(--brand);background:var(--brand-bg)}
+.search-results {display:grid;gap:4px;margin-top:12px}
+.search-results button {min-height:42px;padding:0 8px;border-radius:8px;justify-content:flex-start;gap:10px}
+.search-results button:hover,.search-results button:focus-visible {background:var(--brand-bg);color:var(--brand)}
+.search-results small {margin-left:auto;color:var(--text-muted)}
+@media(max-width:1210px) {
+  .open-search span,.open-search kbd,.swap span {display:none}
+  .open-search,.swap {padding:0;width:32px;flex:none}
+}
+@media print { .open-search,.swap {display:none} }
+</style>

@@ -1,6 +1,23 @@
 <script setup>
+const preview = import.meta.env.VITE_FORMS_PREVIEW === '1';
 import { ref, computed, reactive } from 'vue';
-import { ArrowRight, ShieldCheck, CalendarDays, UsersRound, BookOpenCheck } from 'lucide-vue-next';
+import { ArrowRight, ShieldCheck, GraduationCap, UsersRound, ClipboardList,
+  Contact, Package, Megaphone, Wallet, School, CheckCircle2, FlaskConical } from 'lucide-vue-next';
+import CampusScene from './components/layout/CampusScene.vue';
+import { roles } from './config/navigation.js';
+const portalPreview = import.meta.env.VITE_PORTAL_PREVIEW === '1';
+const demoRoles = { admin: ShieldCheck, director: School, academic: ClipboardList,
+  mentor: UsersRound, teacher: GraduationCap, finance: Wallet, reception: Contact, store: Package, editor: Megaphone };
+const demo = ref(portalPreview);
+const selected = ref('admin');
+async function tryRole() {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = '';
+  try { emit('enter', await props.api('portal/try', 'POST', { role: selected.value })); }
+  catch (e) { error.value = e.message; }
+  finally { busy.value = false; }
+}
 const props = defineProps(['api', 'setup', 'user', 'lan', 'official']);
 const emit = defineEmits(['enter', 'back', 'logout']);
 const data = reactive({ username: '', display_name: '', password: '', old: '' });
@@ -32,19 +49,35 @@ async function submit() {
   <div class="gate">
     <div class="entrance">
       <div class="cover">
-        <div class="brand">
-          <span class="mark"><i></i><i></i><i></i></span>課序
-          <small>{{ official ? '正式校務庫' : '試排資料庫' }}</small>
+        <div class="brand"><span class="mark"><i></i><i></i><i></i></span>課序 <small>V2.0</small></div>
+        <div class="cover-copy">
+          <div class="campus">{{ portalPreview ? '浩博教育' : '課序' }}</div>
+          <div class="big">校務管理平台</div>
         </div>
-        <div class="big">校內教務工作台</div>
-        <div class="slogan">{{ lan ? '校內網絡 · HTTPS' : '本機工作站' }}　/　V1.6</div>
-        <div class="art" aria-hidden="true">
-          <div class="tile"><CalendarDays />每週課表</div>
-          <div class="grid"><b v-for="i in 25" :key="i"></b></div>
-          <div class="chip"><BookOpenCheck />考勤與實授</div>
-        </div>
+        <CampusScene class="art" />
       </div>
-      <form class="schoolform" @submit.prevent="submit">
+      <div class="access-panel">
+        <div class="mode"><FlaskConical v-if="portalPreview || preview"/><ShieldCheck v-else/>
+          {{ portalPreview ? '本機獨立測試庫' : preview ? '表格與工資測試庫' : official ? '正式校務庫' : '試排資料庫' }}
+        </div>
+        <div class="login-switch" v-if="portalPreview && action === 'login'">
+          <button type="button" :aria-pressed="demo" @click="demo = true; error = ''">職務試用</button>
+          <button type="button" :aria-pressed="!demo" @click="demo = false; error = ''">帳號登入</button>
+        </div>
+        <form v-if="demo && action === 'login'" class="trial-login" @submit.prevent="tryRole">
+          <h1>選擇試用職務</h1>
+          <p>使用虛構資料試用，登出後可切換職務。</p>
+          <div class="demo-roles" role="group" aria-label="試用職務">
+            <button v-for="(icon,role) of demoRoles" :key="role" type="button" :aria-pressed="selected === role"
+              @click="selected = role; error = ''" :disabled="busy">
+              <component :is="icon" />{{ roles[role] }}
+              <CheckCircle2 v-if="selected === role" class="selected"/>
+            </button>
+          </div>
+          <div class="error" role="alert" v-if="error">{{ error }}</div>
+          <button class="btn primary" :disabled="busy">{{ busy ? '正在登入…' : '進入工作台' }} <ArrowRight/></button>
+        </form>
+      <form v-else class="schoolform" @submit.prevent="submit">
         <h1>{{ title }}</h1>
         <p>
           {{
@@ -86,7 +119,8 @@ async function submit() {
         <label v-if="action !== 'login'"
           >再次輸入密碼<input type="password" autocomplete="new-password" required v-model="again"
         /></label>
-        <div v-if="!official && setup" class="trialtip">
+          <div v-if="preview || portalPreview" class="trialtip">本機獨立測試庫，請使用測試帳號。資料不會寫入正式校務庫。</div>
+          <div v-else-if="!official && setup" class="trialtip">
           此庫保留 Excel 試排資料。正式使用請停止本站，再開啟 School.cmd。
         </div>
         <div class="error" role="alert" v-if="error">{{ error }}</div>
@@ -98,153 +132,52 @@ async function submit() {
         </button>
         <small><ShieldCheck />僅供獲授權職員使用</small>
       </form>
+      </div>
     </div>
   </div>
 </template>
 <style scoped>
-.trialtip {
-  color: var(--warning);
-  font-size: 13px;
-}
-.gate {
-  display: grid;
-  place-items: center;
-  min-height: 100svh;
-  background: linear-gradient(130deg, var(--brand-bg), var(--bg-subtle));
-  padding: 32px 15px;
-}
-.entrance {
-  width: min(940px, 100%);
-  display: grid;
-  grid-template-columns: 1fr 1.08fr;
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-cover);
-  border: 1px solid var(--border-subtle);
-}
-.cover {
-  background: linear-gradient(158deg, var(--cover-start), var(--cover-end) 85%);
-  padding: 30px 46px;
-  color: var(--text-inverse);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  overflow: hidden;
-}
-.cover .brand,
-.brand small {
-  color: var(--text-inverse);
-  padding-left: 0;
-}
-.mark {
-  background: var(--glass-strong);
-}
-.brand small {
-  padding-left: 9px;
-}
-.big {
-  font-size: 32px;
-  letter-spacing: 1px;
-  font-weight: 700;
-  margin-top: 30px;
-}
-.slogan {
-  color: var(--cover-fg);
-  margin: 8px 0 36px;
-}
-.art {
-  position: relative;
-  border: 1px solid var(--glass-strong);
-  border-radius: var(--radius-lg);
-  padding: 18px;
-  background: var(--glass);
-  max-width: 290px;
-  margin-bottom: 56px;
-}
-.tile,
-.chip,
-small {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.grid {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 7px;
-  margin-top: 16px;
-}
-.grid b {
-  height: 21px;
-  background: var(--glass);
-  border-radius: var(--radius-sm);
-}
-.grid b:nth-child(4n + 1) {
-  background: var(--cover-blue);
-}
-.grid b:nth-child(7n + 2) {
-  background: var(--cover-green);
-}
-.grid b:nth-child(6n) {
-  background: var(--cover-gold);
-}
-.chip {
-  position: absolute;
-  right: -24px;
-  bottom: -20px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  color: var(--info);
-  font-weight: bold;
-  box-shadow: var(--shadow-float);
-  padding: 13px 20px;
-}
-.schoolform {
-  padding: 50px clamp(26px, 4vw, 60px);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 15px;
-}
-p,
-small {
-  color: var(--text-muted);
-}
-p {
-  line-height: 1.8;
-}
-.btn {
-  height: 45px;
-  margin-top: 4px;
-}
-small {
-  justify-content: center;
-  font-size: 12px;
-}
-@media (max-width: 750px) {
-  .gate {
-    padding: 12px;
-  }
-  .entrance {
-    display: block;
-    max-width: 480px;
-  }
-  .art,
-  .big,
-  .slogan {
-    display: none;
-  }
-  .cover {
-    padding: 0 24px;
-  }
-  .schoolform {
-    padding: 26px 24px;
-  }
-  .brand {
-    min-height: 0;
-    height: 64px;
-  }
+.gate {min-height:100svh;display:grid;place-items:center;padding:36px 20px;background:radial-gradient(ellipse at 16% 6%, #dfeaff, transparent 65%),linear-gradient(140deg,#f1f6ff,#f6f9fe)}
+.entrance {display:grid;grid-template-columns:1fr 1.1fr;width:min(1010px,100%);min-height:586px;overflow:hidden;border-radius:24px;background:white;box-shadow:0 22px 76px #23488719,0 3px 10px #2449760a}
+.cover {background:linear-gradient(#c2ddff,#e2f1ff 60%,#f9f5df);position:relative;isolation:isolate;overflow:hidden;padding:40px 42px}
+.cover .brand {padding:0;min-height:0;height:36px;color:#193c73}
+.brand small {border:0;font-weight:650;letter-spacing:.3px;border-radius:6px;background:#ffffff80;padding:4px 8px;color:#2d5591}
+.cover-copy {margin-top:clamp(36px,6vh,75px);color:#173665;position:relative;z-index:1}
+.campus {font-weight:600;font-size:19px;letter-spacing:3px}
+.big {font-size:clamp(32px,3vw,44px);font-weight:750;letter-spacing:.06em;margin-top:4px}
+.cover .art {position:absolute;bottom:0;left:50%;width:120%;transform:translateX(-50%)}
+.access-panel {display:flex;flex-direction:column;justify-content:center;padding:38px clamp(30px,4.2vw,62px);min-width:0}
+.mode {font-size:13px;color:var(--text-muted);display:flex;align-items:center;gap:7px;margin-bottom:22px}
+.mode svg {color:var(--brand)}
+.login-switch {display:flex;border-radius:10px;background:var(--bg-muted);padding:4px;margin-bottom:23px}
+.login-switch button {flex:1;min-height:34px;font-weight:600;border-radius:7px;color:var(--text-muted)}
+.login-switch button[aria-pressed=true] {background:white;color:var(--brand);box-shadow:0 1px 5px #14397615}
+.schoolform {display:flex;flex-direction:column;gap:15px}
+h1 {font-size:25px;letter-spacing:.04em}
+.trial-login p {margin:6px 0 20px;color:var(--text-muted);font-size:13px}
+.demo-roles {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:20px}
+.demo-roles button {min-height:74px;border:1px solid var(--border-subtle);position:relative;border-radius:11px;color:var(--text-secondary);font-size:13px;font-weight:600;flex-direction:column;gap:6px}
+.demo-roles button svg {width:21px;height:21px;stroke-width:1.7}
+.demo-roles button:hover {border-color:var(--brand-border);background:var(--bg-subtle)}
+.demo-roles button[aria-pressed=true] {background:var(--brand-bg);color:var(--brand-hover);border-color:var(--brand)}
+.demo-roles button .selected {position:absolute;top:6px;right:6px;width:14px;height:14px;fill:var(--brand);stroke:white}
+.btn.primary {width:100%;height:46px;font-size:15px}
+.schoolform small {display:flex;gap:8px;justify-content:center;color:var(--text-muted);font-size:12px}
+.trialtip {font-size:13px;color:var(--warning)}
+.error {margin-bottom:10px}
+@media(max-width:780px) {
+  .gate {padding:16px 12px}
+  .entrance {display:block;max-width:480px;min-height:0;border-radius:17px}
+  .cover {height:113px;padding:17px 24px}
+  .cover .art {width:210px;right:-28px;left:auto;transform:none}
+  .cover-copy {margin-top:8px}
+  .campus {display:none}
+  .big {font-size:19px}
+  .access-panel {padding:20px 22px 26px}
+  .login-switch,.mode {margin-bottom:14px}
+  .demo-roles {gap:7px}
+  .demo-roles button {font-size:12.5px;min-height:70px}
+  .demo-roles button .selected {width:12px;right:3px}
+  h1 {font-size:22px}
 }
 </style>

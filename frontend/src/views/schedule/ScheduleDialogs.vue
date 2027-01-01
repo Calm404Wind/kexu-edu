@@ -161,7 +161,7 @@ async function save() {
         result = await api('lessons' + (x.id ? '/' + x.id : ''), x.id ? 'PUT' : 'POST', x);
         msg = x.origin_id ? '已更新原課和轉課名單' : x.id ? '課次已更新' : '已新增課次';
         week.value = mon(result.date);
-        if (props.route.page === 'home') dest = 'week';
+        if (['home','overview'].includes(props.route.page)) dest = 'week';
         if (x.origin_id) {
           dest = 'week';
           tab.value = 'student';

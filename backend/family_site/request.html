@@ -1,0 +1,48 @@
+<section id="request" aria-labelledby="request-title">
+  <h2 id="request-title">提交咨询</h2>
+  <p class="trial-note"><strong>本机试用，请只填虚构资料。</strong>提交不代表已预约或报名。</p>
+  <form id="request-form" autocomplete="off" method="post" action="./submit">
+    <div class="request-choice">
+      <strong id="request-course"></strong>
+      <a href="#topics" id="request-count"></a>
+    </div>
+    <fieldset id="contact-fields">
+      <div class="contact-pair">
+        <label>考生姓名<input id="student-name" required maxlength="120" placeholder="例：小禾"></label>
+        <label>家长姓名<input id="guardian-name" required maxlength="120" placeholder="例：禾妈妈"></label>
+      </div>
+      <div class="contact-pair">
+        <label>联系电话<input id="contact-phone" required type="tel" maxlength="40" placeholder="例：00000000401"></label>
+        <label>考试年份<select id="exam-year" aria-describedby="year-note" required></select></label>
+      </div>
+      <p id="year-note" aria-live="polite"></p>
+      <div class="contact-pair">
+        <label>与考生关系<select id="contact-relation">
+          <option value="">选填</option><option>母亲</option><option>父亲</option>
+          <option>其他监护人</option><option>其他</option>
+        </select></label>
+        <label>从哪里了解到我们<select id="declared-source"><option value="">选填</option></select></label>
+      </div>
+      <label>想补充的问题 <small>选填，最多 350 字</small>
+        <textarea id="contact-note" rows="3" maxlength="350" placeholder="例如，想了解周末是否有自习安排。"></textarea>
+      </label>
+      <label hidden aria-hidden="true">此处留空<input id="contact-website" tabindex="-1" autocomplete="off"></label>
+      <label class="permission"><input type="checkbox" id="privacy-ok" required>
+        <span>我同意将以上资料、所选问题及来源信息提交至本机课序，用于本次咨询和渠道统计。<b>必选</b></span>
+      </label>
+      <label class="permission"><input type="checkbox" id="callback-ok">
+        <span>允许招生老师就本次咨询主动电话回访。<small>可选</small></span>
+      </label>
+    </fieldset>
+    <button type="submit" class="button green" id="send-request" disabled>提交咨询</button>
+    <p id="request-message" role="alert"></p>
+    <button type="button" id="retry-config" class="button outline" hidden>重新加载班型</button>
+  </form>
+  <div id="confirmed" hidden tabindex="-1" role="status">
+    <h3>已收到您的咨询</h3>
+    <p id="receipt-year"></p>
+    <p id="receipt"></p>
+    <p>已提交至本机课序招生接待，请保留回执编号以便查询。</p>
+    <button type="button" id="another-request" class="button outline">再填一份</button>
+  </div>
+</section>

@@ -10,6 +10,10 @@ router = APIRouter(prefix='/api/backup')
 directory = core.HOME/'backups'
 if os.getenv('EDU_DB')=='edu_school':
     directory = directory/'school'
+elif os.getenv('EDU_DB')=='edu_trial_forms':
+    directory = directory/'forms-preview'
+elif core.portal_preview():
+    directory = directory/'portal-preview'
 container='edu-timetable-local-db-1'
 
 def docker(*cmd, data=None):

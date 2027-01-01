@@ -1,0 +1,66 @@
+/* Keep the prospectus palette and type. The contact form is never printed. */
+.admissions-consult .banner .wrap { padding-block: 28px }
+.admissions-consult .banner p { margin-top: 9px }
+.admissions-consult .consult-intro { margin-top: 22px; padding-bottom: 20px }
+.admissions-consult .consult-intro a, #request a, .sheet .fine a {
+  color: var(--green); text-decoration: underline; text-underline-offset: 4px;
+}
+.admissions-consult .handbook.builder {
+  grid-template-columns: minmax(0, 1fr) minmax(400px, 44%);
+  gap: clamp(26px, 4vw, 64px); padding-top: 32px;
+}
+.admissions-consult .builder aside { position: static; max-height: none }
+#request, #topics { scroll-margin-top: 18px }
+#request {
+  padding: clamp(20px,2vw,28px); margin-bottom: 26px; background: var(--white);
+  border-radius: 8px; border: 1px solid var(--rule); border-top: 5px solid var(--green);
+  box-shadow: 0 10px 30px #103f3909; color: var(--ink);
+}
+#request [hidden] { display: none !important }
+#request h2 { font-size: 1.62rem }
+#request .trial-note { color: #874011; font-size: .92rem; line-height: 1.55; margin: 7px 0 16px }
+.request-choice {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 6px; padding: 12px 14px; font-size: .92rem; background: #eef5ef; border-radius: 4px;
+}
+#request fieldset { min-width: 0; padding: 0; border: 0; margin: 0 }
+#request .contact-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px }
+#request #year-note { color: var(--green); margin: 8px 0 0; font-size: .86rem; line-height: 1.5 }
+#request #year-note.other-year { color: #874011 }
+#request label {
+  display: block; margin: 15px 0 0; line-height: 1.5; font-size: .92rem; font-weight: 550; cursor: auto;
+}
+#request label small { font-size: .84rem; font-weight: 400; color: var(--body) }
+#request label b { font-size: .84rem; color: #874011; white-space: nowrap }
+#request input:not([type=checkbox]), #request select, #request textarea {
+  display: block; width: 100%; min-height: 44px; padding: 9px 10px; margin: 5px 0 0;
+  border: 1px solid #a7bdb4; border-radius: 5px; background: #fff;
+  color: var(--ink); font: 400 1rem/1.5 system-ui,sans-serif; cursor: text; resize: vertical;
+}
+#request select { cursor: pointer; appearance: auto }
+#request input::placeholder, #request textarea::placeholder { color: #667975; font-size: .92rem }
+#request label.permission { display: flex; gap: 9px; font-weight: 400; cursor: pointer }
+#request input[type=checkbox] { margin-top: 1px; cursor: pointer }
+#request .button { width: 100%; margin-top: 20px }
+#request-message:not(:empty), #request a.too-many { color: #a12c13; font-size: .95rem; margin-top: 12px }
+#receipt { color: var(--green); font-weight: bold; overflow-wrap: anywhere; margin: 12px 0 }
+@media screen and (max-width: 900px) {
+  .admissions-consult .handbook.builder { display: flex; align-items: stretch; flex-direction: column; gap: 0; padding-top: 24px }
+  .admissions-consult .builder .entry, .admissions-consult .builder aside { display: contents }
+  #request { order: 1; margin: 20px 0 0 }
+  .builder .topichead, .builder .topichead + p, .builder #inquiries { order: 2 }
+  .builder .sheet { order: 3; margin-top: 24px }
+}
+@media screen and (max-width: 680px) {
+  .admissions-consult .banner .wrap { padding-block: 22px 85px }
+  .admissions-consult .consult-intro { margin-top: 16px; padding-bottom: 15px }
+  #request { padding: 18px 15px }
+  #request .contact-pair { gap: 10px }
+  #request label { font-size: .88rem }
+}
+@media screen and (max-width: 380px) {
+  #request .contact-pair { display: block }
+}
+@media print {
+  #request, .admissions-consult .consult-intro p, .sheet .fine { display: none !important }
+}

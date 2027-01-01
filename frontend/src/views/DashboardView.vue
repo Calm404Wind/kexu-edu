@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
 
 <template>
   <PageTemplate
-    title="教務工作台"
+    title="教務總覽"
     :description="
       !official && requestedWeek === base
         ? 'Excel 試排週，僅統計目前職務可見的資料。'
@@ -212,7 +212,7 @@ onBeforeUnmount(() => {
           </div>
           <button
             v-for="task in tasks"
-            :key="task.page"
+            :key="task.label"
             class="task"
             @click="emit('go', task.page, task.tab)"
           >

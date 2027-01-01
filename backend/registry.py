@@ -5,7 +5,7 @@ from fastapi import APIRouter
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import PatternFill,Font
 from openpyxl.utils import get_column_letter
-import core, engine as E
+import core, engine as E, school_year
 
 router=APIRouter(prefix='/api/registry')
 HEAD=['學生代號','姓名','年級','學年','班級','監護人','關係','聯絡電話','備註']
@@ -95,8 +95,13 @@ def index():
     u=core.require('academic','director','mentor')
     with core.db() as c:
         mentor=u['role']=='mentor'
-        return dict(people=members(c,u),classes=c.execute(
-            "SELECT * FROM class_profile WHERE NOT %s OR class_name=%s",(mentor,u['group'])).fetchall(),
+        classes=c.execute("SELECT * FROM class_profile WHERE NOT %s OR class_name=%s",(mentor,u['group'])).fetchall()
+        for profile in classes:
+            profile.update(school_year.class_cohort(profile))
+        people=members(c,u)
+        for row in people:
+            row['exam_year']=school_year.exam_year(row['year'])
+        return dict(people=people,classes=classes,
             events=[] if mentor else c.execute("SELECT * FROM enrolment_event ORDER BY id DESC LIMIT 1000").fetchall())
 
 @router.post('/person')
@@ -148,6 +153,27 @@ def change(c,name,old,new,day,reason):
         set_roster(c,new,current+[name],False)
     log_change(c,name,old,new,day,reason)
 
+def _check_transfer(c,student,old,new,data,note):
+    if not new:
+        return  # Withdrawal must always be possible, including for legacy classes.
+    profiles=c.execute("""SELECT class_name,year,course FROM class_profile
+        WHERE class_name IN (%s,%s) OR class_name IN
+        (SELECT class_name FROM home_group WHERE %s=ANY(students))""",(new,old,student)).fetchall()
+    cohorts={p['class_name']:school_year.class_cohort(p) for p in profiles}
+    target=cohorts.pop(new,{})
+    sources=[cohorts.get(old,{})] if old else list(cohorts.values())
+    if target.get('exam_year') and not any(s.get('exam_year') for s in sources):
+        student_row=c.execute("SELECT year FROM person_profile WHERE kind='student' AND name=%s",(student,)).fetchone()
+        if student_row:
+            sources.append(dict(exam_year=school_year.exam_year(student_row['year'])))
+    for key,label in [('exam_year','學年'),('track','考試類別')]:
+        values={s[key] for s in sources if s.get(key)}
+        if values and target.get(key) and target[key] not in values:
+            if old:
+                raise E.ScheduleError(f'{label}不符，不能直接轉班。跨屆或轉讀其他考試請另行報讀。',409)
+            if data.get('confirm_cohort') is not True or not note:
+                raise E.ScheduleError(f'{label}與原有資料不同，請確認另行報讀並填寫原因。',409)
+
 @router.post('/enrol')
 def enrol(data:dict):
     core.require('academic')
@@ -157,6 +183,7 @@ def enrol(data:dict):
     note=E._text(data.get('reason'),'原因',500,required=bool(old))
     with core.db() as c:
         core.lock_write(c)
+        _check_transfer(c,n,old,new,data,note)
         change(c,n,old,new,day,note)
         updated=0
         if data.get('sync') is True:

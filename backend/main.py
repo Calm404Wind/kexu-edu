@@ -1,5 +1,6 @@
 """School staff service. Local host by default, optional scoped HTTPS listener."""
 import os
+import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,6 +12,9 @@ import asyncio, ipaddress, logging
 from starlette.concurrency import run_in_threadpool
 from contextlib import suppress
 import core, auth, registry, attendance, grades, finance, backup, classroom, registration
+import forms, payroll, portal, admissions, warehouse
+import family_site, web_intake, outreach, outreach_config
+import principal
 from core import HOME, db, audit, lock_write, require, actor
 from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Request, Body
@@ -20,7 +24,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import engine as E
 
 
-DIST = HOME / "frontend" / "dist"
+DIST = HOME / ("portal-preview" if core.portal_preview() else
+               "forms-preview" if os.getenv("EDU_DB") == "edu_trial_forms" else "frontend") / "dist"
 BASE = "2026-04-13"
 NAMES = {"group":"班級", "student":"學生", "teacher":"教師", "room":"教室", "subject":"科目"}
 def init():
@@ -42,7 +47,7 @@ def init():
           created timestamptz NOT NULL DEFAULT clock_timestamp());
         """)
 
-        for module in (auth,registry,attendance,grades,finance,classroom):
+        for module in (auth,registry,attendance,grades,finance,classroom,payroll,forms,portal,admissions,warehouse,web_intake):
             module.init(c)
 
 def register(c,kind,name):
@@ -113,6 +118,13 @@ async def daily():
 @asynccontextmanager
 async def lifespan(_):
     init()
+    if core.portal_preview():
+        try:
+            await run_in_threadpool(core.open_portal_pool)
+            yield
+        finally:
+            await run_in_threadpool(core.close_portal_pool)
+        return
     run=(not auth.lan and os.getenv("EDU_DAILY")=="1" and os.getenv("EDU_DB","timetable") in ("timetable","edu_school"))
     task=asyncio.create_task(daily()) if run else None
     try:
@@ -123,7 +135,7 @@ async def lifespan(_):
             with suppress(asyncio.CancelledError):
                 await task
 
-app=FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app=FastAPI(version="2.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 if auth.lan:
     allowed_net=ipaddress.IPv4Network(os.environ['EDU_ALLOW_NET'])
     allowed_hosts=[os.environ['EDU_LAN_IP']]
@@ -131,22 +143,40 @@ if auth.lan:
         allowed_hosts.append(os.environ['EDU_HOST'])
     origins={'https://'+host+':8791' for host in allowed_hosts}
 else:
-    allowed_hosts=['127.0.0.1','localhost']
-    origins={'http://'+host+':'+port for host in allowed_hosts for port in ('8790','5179',os.getenv('EDU_PORT','8790'))}
+    allowed_hosts=['127.0.0.1','localhost', *portal.desk_hosts]
+    ports=('8793',) if core.portal_preview() else ('8790','5179',os.getenv('EDU_PORT','8790'))
+    origins={'http://'+host+':'+port for host in allowed_hosts for port in ports}
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
-for module in (auth,registry,attendance,grades,finance,backup,classroom,registration):
+for module in (auth,registry,attendance,grades,finance,backup,classroom,registration,payroll,forms,portal,
+               web_intake,outreach,family_site,admissions,warehouse,principal):
     app.include_router(module.router)
 
 @app.middleware("http")
 async def local(req:Request,call_next):
+    path=req.url.path
+    family = path=='/family' or path.startswith('/family/')
+    if family and not outreach_config.local_only():
+        return JSONResponse({'message':'家長諮詢入口僅在本機獨立試用站開放。'},404)
+    if core.portal_preview() and (not req.client or req.client.host not in ('127.0.0.1','::1')):
+        return JSONResponse({"message":"統一入口測試版只限本機使用。"},403)
     if auth.lan and (req.url.scheme!='https' or ipaddress.ip_address(req.client.host) not in allowed_net):
         return JSONResponse({"message":"請使用指定的校內網絡。"},403)
     if req.method not in ('GET','HEAD'):
+        if portal.desk_hosts and req.headers.get('origin') != f'http://{req.url.hostname}:8793':
+            return JSONResponse({'message':'請從目前工作站操作。'},403)
         if req.headers.get('origin') not in origins|{None} or req.headers.get('x-edu')!='local' or req.headers.get('sec-fetch-site')=='cross-site':
             return JSONResponse({"message":"請從本系統頁面操作。"},403)
-        if int(req.headers.get('content-length') or '0')>10_000_000:
+        max_bytes = 15 * 1024 * 1024 if req.url.path=='/api/warehouse/files' else 10_000_000
+        if family:
+            max_bytes = 16 * 1024
+            if path!='/family/submit' or req.method!='POST':
+                return JSONResponse({'message':'提交地址有误。'},405)
+            if req.headers.get('content-type','').split(';')[0].strip().lower()!='application/json':
+                return JSONResponse({'message':'请使用咨询表提交。'},415)
+            if not req.headers.get('content-length','').isdigit():
+                return JSONResponse({'message':'请重新提交咨询表。'},411)
+        if int(req.headers.get('content-length') or '0')>max_bytes:
             return JSONResponse({"message":"請縮小上傳檔案。"},413)
-    path=req.url.path
     user=None
     if path.startswith('/api/') and path not in ('/api/health','/api/auth/login','/api/auth/logout','/api/auth/setup'):
         try:
@@ -155,22 +185,48 @@ async def local(req:Request,call_next):
             return JSONResponse({'message':'資料庫暫時未連線。'},503)
         if user and user.get("signing_id") and (req.method,path) not in registration.SIGNING_ROUTES:
             return JSONResponse({"message":"此裝置正在學生簽寫模式，請先由老師解鎖。","signing":True},403)
-        if path!='/api/auth/me':
+        preview_login = core.portal_preview() and req.method=='POST' and path=='/api/portal/try'
+        if path!='/api/auth/me' and not preview_login:
             if not user:
                 return JSONResponse({"message":"登入已逾時，請重新登入。"},401)
             if user['must_change'] and path!='/api/auth/password':
                 return JSONResponse({"message":"請先更換臨時密碼。"},403)
+            # Portal-only accounts have no implicit access to legacy school APIs.
+            # The portal itself authorizes individual resources by role.
+            if user['role'] not in auth.school_roles and path!='/api/auth/password':
+                is_portal = path==portal.router.prefix or path.startswith(portal.router.prefix+'/')
+                is_intake = user['role']=='reception' and (
+                    path==admissions.router.prefix or path.startswith(admissions.router.prefix+'/'))
+                is_warehouse = user['role']=='store' and (
+                    path==warehouse.router.prefix or path.startswith(warehouse.router.prefix+'/'))
+                is_report = user['role'] in ('reception','editor') and path in (
+                    '/api/outreach/report','/api/outreach/qr')
+                if user['role'] not in auth.portal_roles or not (is_portal or is_intake or is_warehouse or is_report):
+                    return JSONResponse({"message":"這項操作需要其他職務權限。"},403)
     token=core.current_user.set(user)
     try:
         res=await call_next(req)
     finally:
         core.current_user.reset(token)
     res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-                        'X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"})
+                        'X-Frame-Options':'DENY'})
+    # Only content-hashed Vite bundles can be reused between preview reloads.
+    if (core.portal_preview() and req.method in ('GET', 'HEAD') and res.status_code in (200, 304)
+            and re.fullmatch(r'/assets/[\w.-]+-[\w-]{8}\.(?:css|js)', path)):
+        res.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
+    # Bundled tools supply their own script-hash policies.
+    if not path.startswith('/api/portal/tools/') or 'Content-Security-Policy' not in res.headers:
+        res.headers['Content-Security-Policy'] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                                  "img-src 'self' data:; frame-ancestors 'none'; "
+                                                  "base-uri 'self'; form-action 'self'")
     return res
 
 @app.exception_handler(E.ScheduleError)
 def fail(req,e):
+    if req.url.path.startswith('/family/'):
+        # Admission conflict details are intended for authorised staff only.
+        text = '暂时无法接收咨询，请稍后重试。' if e.conflicts else e.message
+        return JSONResponse({'message':text}, e.status, headers={'Cache-Control':'no-store'})
     return JSONResponse({'message':e.message,'conflicts':e.conflicts},e.status)
 @app.exception_handler(psycopg.OperationalError)
 def offline(req,e):
@@ -180,7 +236,15 @@ def offline(req,e):
 def health():
     with db() as c:
         c.execute('SELECT 1 FROM resource LIMIT 1')
-    return {'app':'edu-local','status':'ok','school':os.getenv('EDU_DB')=='edu_school','registration':1}
+    result = {'app':'edu-local','status':'ok','school':os.getenv('EDU_DB')=='edu_school',
+              'registration':1,'version':app.version,'admissions':1,'warehouse':1}
+    if core.portal_preview():
+        result['portal_preview'] = True
+        result['outreach'] = 1
+        result['principal'] = 1
+    if os.getenv('EDU_DB') == 'edu_trial_forms':
+        result['forms_preview'] = True
+    return result
 
 @app.get('/api/board')
 def board(monday:str=BASE):
@@ -213,6 +277,10 @@ def board(monday:str=BASE):
         pending=c.execute("SELECT COUNT(*) AS n FROM pending WHERE resolved IS NULL").fetchone()['n'] if role in ('admin','academic') else 0
         stats={r['status']:r['n'] for r in c.execute("""SELECT status,count(*) AS n FROM teaching_record
                WHERE lesson_id=ANY(%s::bigint[]) GROUP BY status""",([x['id'] for x in lessons],))}
+        stats['due']=c.execute("""SELECT count(*) AS n FROM lesson l
+               LEFT JOIN teaching_record r ON l.id=r.lesson_id
+               WHERE l.id=ANY(%s::bigint[]) AND l.published AND upper(l.slot)<=localtimestamp
+                 AND (r.status IS NULL OR r.status='draft')""",([x['id'] for x in lessons],)).fetchone()['n']
         if todo:stats['exams']=c.execute("SELECT COUNT(*) AS n FROM grade_exam WHERE state='review'").fetchone()['n']
         if role in ('finance','director','admin'):
             stats['refunds']=c.execute("SELECT COUNT(*) AS n FROM finance_refund WHERE status='pending'").fetchone()['n']
@@ -367,6 +435,14 @@ def copy_week(data:dict):
         for item in adjusted:duplicate(item,remap[item['origin_id']])
         audit(c,'複製課表',f'{group}　{old} → {new}，{len(parents)} 節，含 {len(adjusted)} 項調課')
         return {'count':len(parents),'changes':len(adjusted)}
+
+if portal.desk_hosts:
+    from preview_desks import DeskTimings, desk_links
+    app.add_middleware(DeskTimings, hosts=portal.desk_hosts)
+
+    @app.get('/workstations', include_in_schema=False)
+    def workstations():
+        return desk_links(portal.desk_hosts)
 
 app.mount('/',StaticFiles(directory=str(DIST),html=True,check_dir=False),name='ui')
 if __name__=='__main__':
